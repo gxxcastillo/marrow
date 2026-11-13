@@ -135,6 +135,13 @@ needs an adoption-style backup tarball.
   its write surface is the explicitly supplied project's `.agents/` path and marrow's own
   `backups/`, but a symlinked `.agents` or project directory has not been specifically
   defended against.
+- **Thread writes can lose a concurrent editor save.** `marrow thread set` and `close`
+  recheck the target's hash immediately before an atomic rename. A save by another
+  process between that recheck and the rename is overwritten. The writer lock
+  coordinates marrow processes on one machine only, readers are not locked, and no
+  fsync or multi-record transaction is attempted. Divergent histories from separate
+  machines stay manual reconciliation, with no history rewrite (see above).
+  `cli.md` → `thread` has the protocol.
 - **No credential handling.** marrow stores and moves plain files; it has no concept of
   secrets, and `.agents/` content is expected to follow the same "no credentials" norm as
   the rest of the working-memory convention (`../CONVENTION.md`). marrow does not

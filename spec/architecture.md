@@ -107,7 +107,8 @@ marrow/
 │   ├── readme-seed.md       # seeds a fresh `marrow attach`; {{project}} substituted
 │   └── persistence-block.md # appended to every adopted/created README.md
 ├── src/
-│   ├── cli.ts               # entry, command table, arg parsing, dispatch
+│   ├── cli.ts               # entry and the command table
+│   ├── cli-core.ts          # table types, usage/help generation, option parsing, dispatch
 │   ├── agent-config.ts      # parent agent-memory settings
 │   ├── backup.ts            # verified adoption tarballs
 │   ├── claude-redirect.ts   # CLAUDE.md redirect stub for Claude Code auto-load
@@ -121,11 +122,18 @@ marrow/
 │   ├── project.ts           # parent instruction block: recognition, status, writes
 │   ├── remote.ts            # origin configuration and safety checks
 │   ├── target-resolution.ts # shared target resolution for sync/refresh
+│   ├── thread-json.ts       # strict JSON parsing (duplicate-key rejection)
+│   ├── thread-record.ts     # thread metadata block: fields, parse, serialize
+│   ├── thread-graph.ts      # loading threads/, graph validation, derived views
+│   ├── thread-ops.ts        # create/set/close as pure record transforms
+│   ├── thread-store.ts      # writer lock, ignore rule, link/rename publication
+│   ├── thread-project.ts    # --project / cwd project selection for thread
+│   ├── thread-view.ts       # text and JSON renderings of threads
 │   ├── vault.ts             # vault initialization and landing branch
 │   ├── version-ledger.ts    # .agents/README.md frontmatter version ledger
 │   └── commands/
 │       ├── init.ts, publish.ts, status.ts, sync.ts, attach.ts, refresh.ts
-│       └── detach.ts, doctor.ts, grep.ts, convention.ts, update.ts
+│       └── detach.ts, doctor.ts, grep.ts, thread.ts, convention.ts, update.ts
 ├── test/                     # bun test; fixtures build a throwaway tool root + vault
 ├── bin/
 │   ├── marrow                # `#!/usr/bin/env bun` shim; exports run() from cli.ts
@@ -205,15 +213,23 @@ to gitignore, since there's no enclosing repo to accidentally track it into.
   (verbatim markers), and the `current-state.md` line threshold, worktree weight,
   plan-file placement, and unrecognized-root-file detection (structural facts).
 
+  One structured record is the exception: `threads/<id>.md` (`../CONVENTION.md` →
+  Threads). marrow owns that file's metadata block. It writes the block, validates its
+  fields and the reference graph between records, and refuses a mutation when the graph is
+  invalid. These are structural checks over fields marrow defines. marrow still never
+  reads a thread's Markdown body, never judges whether a resolution reason or
+  verification proves the work was done, and never infers duplicates or relationships
+  from prose.
+
   This is a criterion, not a list, so a proposed signal can be tested against it rather
   than argued from precedent. What it rules out is a *content-derived* type system — a
   `plan` that marrow tells apart from an `analysis` by what the document *says* requires
   interpretation, and interpretation belongs to whoever reads the file. It does not rule
-  out an artifact-type vocabulary as such: `../CONVENTION.md` gives each of its five types
+  out an artifact-type vocabulary as such: `../CONVENTION.md` gives each of its six types
   a canonical home, so locating a `plans/*.md` child answers the type question by
   position. That is exactly what the plan-file placement check named above already does.
 - **No CLI framework, no runtime dependencies.** Argument handling is a command table in
-  `src/cli.ts` over `node:util`'s `parseArgs`. The fixed command and flag surface does not
+  `src/cli.ts` over `node:util`'s `parseArgs`; a group such as `thread` nests one level. The fixed command and flag surface does not
   earn commander or yargs, and a runtime dependency would cost the install story: `bin/setup`
   is a symlink onto `PATH` plus `marrow init`, with no `bun install` step at the
   install location. `grep`'s verbatim `rg` pass-through is also easier with no parser in
@@ -229,4 +245,8 @@ to gitignore, since there's no enclosing repo to accidentally track it into.
   working implementation if the hook/launchd decision is later made the other way).
   Automation, if built, stays a plain scheduler — never a long-running process.
 - **No wrapping of other tools.** marrow backs project memory with git; it does not
-  orchestrate editor, agent, issue-tracker, or task-runner workflows.
+  orchestrate editor, agent, external issue-tracker, or task-runner workflows. `marrow
+  thread` tracks work as files inside the working memory itself. It does not read, write,
+  or synchronize with an external tracker, does not run tasks or tests, and does not
+  schedule or assign work. Migration from an external tracker is a separate, attended
+  decision and not part of the thread commands.

@@ -100,9 +100,9 @@ Every `.agents/` directory contains:
 - `current-state.md` — shortest resumption context: what landed, where it lives, next
   step.
 
-### The five types
+### The six types
 
-The convention admits five artifact types. A file's type is its home, never its content:
+The convention admits six artifact types. A file's type is its home, never its content:
 marrow recognizes a type only by where the file sits, and a reader gets the same answer
 the same way.
 
@@ -111,13 +111,14 @@ the same way.
 | `state`    | `current-state.md`, `deferred-items.md` | named files | where the work is now                          |
 | `guidance` | `agent-notes.md`                        | named file  | how to work in this repo                       |
 | `plan`     | `plans/<slug>.md`                       | directory   | the stateful half of substantial active work   |
+| `thread`   | `threads/<id>.md`                       | directory   | one unit of tracked work and its lifecycle     |
 | `research` | `research/<slug>.md`                    | directory   | evidence generated to answer an open question  |
 | `analysis` | `analysis/<slug>.md`                    | directory   | judgment reached over evidence already in hand |
 
 The two shapes behave differently, and the difference is what keeps this vocabulary from
 prescribing anything. `state` and `guidance` are named files: one file, one job, and only
-`current-state.md` is required. `plan`, `research`, and `analysis` are directories holding
-many. A directory a project has never needed is **absent, not missing** — a project that
+`current-state.md` is required. `plan`, `thread`, `research`, and `analysis` are
+directories holding many. A directory a project has never needed is **absent, not missing** — a project that
 has done no research is not out of compliance, and `doctor` never fails a project for a
 type it does not have.
 
@@ -133,6 +134,113 @@ type it does not have.
   need has been canonized. The filename carries the subject, not the type — the directory
   already says `plan`, so a `-plan` suffix only stutters. Files that already carry one are
   fine and need no rename.
+
+### Threads
+
+A thread is one coherent outcome with its immediate context, next action, lifecycle,
+and resolution. Threads are optional and opt-in per project (see Transition below). A
+parent thread coordinates a larger outcome; its children are independently selectable
+work. A checklist small enough to stay inside one thread stays in its body. There is no
+separate initiative type.
+
+**Ownership.** A thread is the single owner of its work's lifecycle. Other documents link
+to it and do not copy its status, priority, or next action. A parent's progress and any
+queue are derived by `marrow thread`, never kept in prose tables. Edit the body to the
+current understanding and leave history to git. Extract a `research/` or `analysis/`
+record only when the material is useful independently of the thread. A closed thread
+can record an accepted limitation. A constraint future contributors must honor still
+needs canonizing in a shared source (rule 4 above). Closing a thread does not replace a
+spec or an ADR.
+
+**File.** `threads/<id>.md`. The path never contains the title and never changes. The
+`<id>` is six random lowercase Crockford base32 characters (`0-9` and `a-z` without `i`,
+`l`, `o`, `u`) and is stable for the life of the thread. A thread is displayed as
+`<project>#<id>`. Relationships stay inside one project.
+
+The file begins at byte zero with one fenced JSON metadata block, then a blank line, then
+the Markdown body:
+
+````markdown
+```json
+{
+  "schema": 1,
+  "id": "k3v9qz",
+  "title": "Short statement of the outcome",
+  "status": "open",
+  "priority": 2,
+  "parent": null,
+  "blocked_by": [],
+  "user_blocker": null,
+  "aliases": [],
+  "resolution": null,
+  "verification": null,
+  "created_at": "2026-11-09T21:00:00-08:00"
+}
+```
+
+Body: context, reasoning, next action.
+````
+
+The block is JSON with two-space indentation and the key order shown. The opening line is
+the three-backtick `json` fence and the first following line made of exactly three
+backticks closes it. marrow rewrites the block in this form. Unknown keys are preserved on rewrite and written after
+the known keys in lexicographic order. A record is invalid when the block is missing or
+malformed, has duplicate keys, has a `schema` other than `1`, has a field of the wrong
+type, or has an `id` that differs from its file name.
+
+| Field          | Type and rule                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `schema`       | integer `1`                                                                                                        |
+| `id`           | the file name without `.md`                                                                                        |
+| `title`        | required one-line string, at most 200 characters                                                                   |
+| `status`       | `open`, `active`, `deferred`, or `closed`; default `open`                                                          |
+| `priority`     | integer 0 to 4, lower first; default `2`                                                                           |
+| `parent`       | thread `id` or `null`; at most one parent                                                                          |
+| `blocked_by`   | array of thread `id`s, unique, sorted; a blocker releases when it is `closed` in any way                           |
+| `user_blocker` | one-line string, at most 500 characters, or `null`; the request the user must act on, never proof it was approved   |
+| `aliases`      | sorted array of unique strings matching `[a-z0-9][a-z0-9._-]{0,63}`; unique across the project and never equal to any thread `id` |
+| `resolution`   | `null`, or when `status` is `closed` an object `{kind, reason, duplicate_of?}`                                     |
+| `verification` | `null`, or when `status` is `closed` an object with optional `command`, `result`, `commit`, `dirty`                |
+| `created_at`   | `YYYY-MM-DDTHH:MM:SS` plus `Z` or a `±HH:MM` offset, immutable. New records carry the writer's local offset, so the date is the author's own day. There is no `updated_at`; git records when a record changed |
+
+Structured fields change through `marrow thread` so its checks run. The body can be edited
+directly. A checklist in the body is prose: it never changes lifecycle or counts as a gate.
+
+**Lifecycle.** `open`, `active`, and `deferred` move freely among each other, with one
+rule: a thread enters `active` only with no unfinished blocker and no `user_blocker`.
+A blocker added later does not change an `active` thread's status. A thread is *blocked*
+when it has an unfinished (not `closed`) blocker or a `user_blocker`. Blocked is derived
+and never stored. A thread is *ready* when it is `open`, not blocked, and has no
+unfinished (not `closed`) child: a parent waits on its children. `deferred` threads are
+never ready until explicitly returned to `open`.
+
+`closed` is entered only by `marrow thread close`, with a `resolution.kind` of
+`completed`, `declined`, `duplicate`, `limitation`, or `cancelled`, and a non-empty
+`reason`. A `duplicate` also names `duplicate_of`, an existing different thread. Reopening
+moves `closed` to `open` and clears `resolution` and `verification`. The cleared values
+remain in git.
+
+`verification` is supplied evidence, never a finding. `command` and `result` are
+strings the closer reports, `commit` is a commit SHA that must exist in the parent
+repository, and `dirty: true` means the checked source state is unspecified. marrow does
+not run commands, capture a tree, or judge whether the evidence is adequate.
+
+**Graph rules.** `parent` and `blocked_by` entries must resolve to a different thread in
+the same project. marrow rejects a cycle in `parent`, a cycle in `blocked_by`, and a
+cycle in the *wait graph*, in which each unfinished parent waits on its unfinished
+children and each unfinished thread waits on its unfinished blockers. The wait graph
+catches a child that is blocked on its own parent. A parent cannot close while any child is not `closed`.
+Resolve or reparent the children first. The same invariant refuses reopening a child, or
+adding or moving a child, under a closed parent; reopen the parent first. Closing never cascades, and closed children alone
+do not show the parent succeeded; the parent's `resolution.reason` records that
+assessment. A `duplicate_of` chain must not be cyclic. These checks are structural. They
+are not scheduling.
+
+**Transition.** Adopting threads is per project and explicit. Existing `plans/` and
+`deferred-items.md` content stays valid and is not migrated by `refresh`, `doctor`, or any
+other command. An agent moves a plan's stateful half or an actionable deferred entry into
+a thread when it touches that work, and removes the duplicated lifecycle from the old
+document in the same step.
 
 ### Research and analysis
 
@@ -177,20 +285,23 @@ ordinary English, unrelated to either.
 Do not create `.agents/spec/`. If the content is a spec it belongs in the project's spec,
 committed — see rule 11 for the personal-project case, where a solo maintainer is the whole
 audience and the stateless whole can be committed and designated authoritative. If it is
-not a spec it belongs in one of the five types above. A directory named for a destination
+not a spec it belongs in one of the six types above. A directory named for a destination
 it has not reached makes stalled canonizing look like conformance, and its contents drift:
 they read as authoritative while being neither committed nor current.
 
-### Admitting a sixth type
+### Admitting a seventh type
 
-The five above are the set. A sixth is admitted only when all of these hold:
+The six above are the set. `thread` is the sixth, admitted on 2026-11-09 by the
+maintainer's decision on the evidence in a conversion trial of two projects' issue
+exports, with criterion 4 below treated as met by that trial and not by independent
+projects. A seventh is admitted only when all of these hold:
 
 1. **Distinct lifecycle** — a different trigger to create it, to delete it, and to go
    stale. Same triggers as an existing type means it is a variant of that type and lives
    in that home.
 2. **Not grouped by origin** — a tool, an agent, or an author is not a type. Every tool
    taken up wants a directory of its own and each request is individually reasonable;
-   that is how five types become fifteen.
+   that is how six types become fifteen.
 3. **Not already routed** — if a rule here already says where the material goes, follow
    the rule.
 4. **Seen independently in several projects** — grounds to hear the question, never

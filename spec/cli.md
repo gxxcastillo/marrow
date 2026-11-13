@@ -23,10 +23,11 @@ arguments are never parsed by marrow, so `-h`/`--help` after `marrow grep` reach
 verbatim.
 
 **Dispatch errors.** No command, an unknown command, a required argument missing, too
-many positional arguments, or an unrecognized/malformed option prints usage to stderr
-and exits `2`. Option errors print the parser's message first, then the command's usage
-line. Usage text is generated from a single command table in `src/cli.ts`; the
-per-command syntax below must match that table.
+many positional arguments, a missing required option, or an unrecognized/malformed option
+prints usage to stderr and exits `2`. Option errors print the parser's message first, then the command's usage
+line. Usage text is generated from a single command table in `src/cli.ts` (dispatch and
+help generation live in `src/cli-core.ts`); the per-command syntax below must match that
+table.
 
 | Command                     | Purpose                                                                                   | Writes                                      |
 | --------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -39,6 +40,7 @@ per-command syntax below must match that table.
 | [`detach`](#detach)         | end attachment, keeping ordinary files by default or parking them in the vault             | project worktree                            |
 | [`doctor`](#doctor)         | verify marrow's setup and safety                                                          | vault remote refs (`fetch --prune` only)    |
 | [`grep`](#grep)             | search across all project worktrees                                                       | no                                          |
+| [`thread`](#thread)         | create, inspect, and update tracked work records in a project's `threads/`                | one thread file per mutation; ignore rule   |
 | [`convention`](#convention) | print `CONVENTION.md`                                                                     | no                                          |
 | [`update`](#update)         | update the managed install from its tracked `main` branch                                 | managed install                             |
 
@@ -176,7 +178,7 @@ home directory and shortened from the left when needed. `KEY` is the stable proj
 identity. `STATUS` combines local changes and sync state. Examples are `clean, synced`,
 `1 uncommitted change, synced`, and `clean, 1 commit to push`. It appends memory signals
 when present: `stale (parent 2 commits past stamp)`, `stale (parent distance from stamp
-unmeasurable)`, `large current-state.md (418 lines)`, or `heavy worktree (5.6M)`.
+unmeasurable)`, `large current-state.md (418 lines)`, or `heavy worktree (5.6M)`, or `2 invalid thread records` (see [`thread`](#thread)).
 
 `LAST COMMIT` prints the branch's current commit date and subject. It is shortened so one
 long subject does not dominate the table, but never below a floor that preserves part of
@@ -205,8 +207,10 @@ and searched by each `grep`. The threshold is deliberately far above ordinary pr
 growth. `doctor` does not duplicate this: file size is a memory-state fact, and this
 document assigns those to `status`. After the table, a `Blocked on you:` section is printed
 when any attached worktree has a line beginning exactly `Blocked on you:` in a direct
-`plans/*.md` child. Each item prints the project key and that marker's first physical
-line. The section is omitted when empty. `status` reads only these convention-guaranteed
+`plans/*.md` child, or an `open` or `active` thread with a `user_blocker`. A plan item
+prints the project key and that marker's first physical line; a thread item prints
+`<key>#<id>: <user_blocker>`. `deferred` and `closed` threads are not listed. Thread
+items count toward the summary's `blocked on you` total. The section is omitted when empty. `status` reads only these convention-guaranteed
 markers, the canonical filename, and the stamp format; it does not interpret prose.
 
 The table covers attached worktrees only. When the vault holds project branches with no
@@ -640,6 +644,7 @@ project are summarized as one `OK` line rather than one per project. Output ends
 | No `*-plan.md` file sits directly in a project worktree's root. This catches only the legacy `-plan.md` naming: current guidance places plans at `plans/<slug>.md` (`../CONVENTION.md` → Files — the suffix stutters, though existing `-plan.md` files stay valid). `status`'s blocked-on-you scan reads only a direct `plans/*.md` child, so a root-level plan is invisible to it | WARN per project, naming the count and `move them into plans/` as the remediation. Never FAIL — misplaced plans degrade one `status` signal; they do not break marrow or risk data |
 | No other `.md` file sits directly in a project worktree's root outside the four names `../CONVENTION.md` → Files recognizes there (`README.md`, `current-state.md`, `deferred-items.md`, `agent-notes.md`); a root `*-plan.md` file is reported separately, by the check above, never by this one | WARN per project, naming the count and file names, with recasting into `plans/`, `research/`, or `analysis/`, canonizing, or deleting as the remediation — marrow cannot say from a name alone which applies. Never FAIL, same reasoning as the plan-file check above |
 | Every project worktree contains the required `current-state.md` resumption record with a well-formed line beginning `As of YYYY-MM-DD (@<short-sha> + <parent commit subject>)` (`@no-HEAD` is also valid)                                          | WARN per project missing `.agents/current-state.md` or carrying a malformed stamp, with `marrow sync <project>` after correction                                        |
+| No `threads/*.md` record is invalid and no reserved `threads/.tmp-*` file remains (`thread` → Status and doctor). A project with no `threads/` directory passes                                                                 | WARN per project, naming the file count and names, with editing or deleting them by hand as the remediation. Never FAIL — it blocks only `thread` mutations, not marrow    |
 | `origin` remote is configured on `<MARROW_HOME>/vault.git`                                                                                                                                                                    | WARN if absent                                                                                                                                                          |
 | `origin` is reachable (`git ls-remote origin`; no `--exit-code`, so a reachable remote with zero refs — e.g. before the first `marrow publish` — is not misreported as unreachable) | FAIL if unreachable                                                                                                                                                     |
 | `origin` refs can be refreshed (`git fetch --prune origin`)                                                                                                                                                                   | FAIL if fetch fails                                                                                                                                                     |
@@ -720,6 +725,152 @@ returns — conventionally `0` (match found), `1` (no match), `2` (usage/other e
 also results if `rg` isn't on `PATH`; `2` also results from `marrow`'s own dispatch if
 `<pattern>` is omitted entirely.
 
+## `thread`
+
+```
+marrow thread create <title> [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--alias <alias>]... [--project <project>]
+marrow thread show <ref> [--json] [--project <project>]
+marrow thread list [--ready] [--state <state>] [--blocked-on-user] [--parent <ref>] [--all] [--json] [--project <project>]
+marrow thread set <ref> [field options] [--expect <sha256>] [--project <project>]
+marrow thread close <ref> --kind <kind> --reason <text> [--duplicate-of <ref>] [verification options] [--expect <sha256>] [--project <project>]
+```
+
+`thread` manages `threads/<id>.md` records (`../CONVENTION.md` → Threads for the format,
+lifecycle, and graph rules). It is a command group: `marrow thread --help` lists the five
+verbs and `marrow thread <verb> --help` prints that verb's usage, options, and help
+paragraph. Both are generated from the command table, which nests one level for this
+group. Existing commands' help and error output do not change. A missing or unknown verb
+prints the group's usage to stderr and exits `2`.
+
+**Project selection.** `--project <project>` names a project the way `sync` does (stable
+identity or unique directory name). Without it, the project is the registered worktree
+that contains the current directory, or whose parent project directory contains it. If
+neither resolves to exactly one worktree, the command exits `1` naming the problem. It
+never falls back to another project, and a missing worktree directory is an error.
+
+**Refs.** `<ref>` is a thread `id` or an alias, optionally written `<project>#<id>` (the
+project part must match the selected project). Aliases resolve after ids. An unknown ref
+exits `1`.
+
+**`create`** writes a new record with `status: open`, the given `--priority`
+(default `2`), and `created_at` set to the current local time with its UTC offset. `<title>` is one line of at
+most 200 characters. `--parent`, `--blocked-by`, and `--alias` set the matching fields;
+the last two repeat. The body is a single `Context` heading. It prints
+`created <project>#<id>` to stdout. A new record that would create a cycle, an unknown or
+self reference, or an alias conflict is refused.
+
+**`show`** prints the record's metadata, its body, the ancestor chain from the root,
+its children with their statuses, each blocker with its status, and a version: the
+SHA-256 of the whole file's bytes, which changes on any edit including body edits. The
+text form labels it `(pass as --expect to set/close)`.
+`--json` prints one object with `record` (the metadata), `body`, `ancestors`,
+`children`, `blockers`, `blocked` (boolean), and `version`.
+
+**`list`** prints one line per thread: `<id>  P<priority>  <status>  <title>`, followed
+by `  [blocked]` and/or `  [user]` when the thread has an unfinished blocker or a
+`user_blocker`, then `  (<alias>, ...)` when it has aliases. Results sort by priority, then id. By default `closed` threads are
+omitted and `--all` includes them. Filters combine with AND: `--ready` (open,
+unblocked, and with no unfinished child), `--state <open|active|deferred|closed>`, `--blocked-on-user` (has a
+`user_blocker`), and `--parent <ref>` (direct children). `--state closed` includes closed
+threads without `--all`. `--json` prints an array of the `record` objects plus `blocked`. An empty text result
+prints `No threads.`. There is no stored index or cache; every read parses the files.
+
+**`set`** changes structured fields and takes at least one field option, else exits `2`.
+
+| Field          | Options                                                                  |
+| -------------- | ------------------------------------------------------------------------ |
+| title          | `--title <text>`                                                         |
+| status         | `--status <open\|active\|deferred>`; `closed` is rejected, use `close`    |
+| priority       | `--priority <0-4>`                                                       |
+| parent         | `--parent <ref>` or `--no-parent`                                        |
+| blockers       | `--add-blocker <ref>` and `--remove-blocker <ref>`, both repeatable      |
+| user blocker   | `--user-blocker <text>` or `--no-user-blocker`                           |
+| aliases        | `--add-alias <alias>` and `--remove-alias <alias>`, both repeatable      |
+
+`set` prints `updated <project>#<id>` and `close` prints `closed <project>#<id>`, both to
+stdout. A clearing option together with its setting counterpart is a usage error (`2`). Removing a
+blocker or alias the thread does not have is refused, to catch typos; adding one it
+already has changes nothing. `set
+--status open` on a `closed` thread reopens it and clears `resolution` and
+`verification`; `set --status active` or `deferred` on a `closed` thread is refused.
+Entering `active` with an unfinished blocker or a `user_blocker` is refused. Every
+relationship edit and every reopen re-runs the cycle, wait-graph, and alias checks.
+
+**`close`** sets `status: closed`. `--kind` is `completed`, `declined`, `duplicate`,
+`limitation`, or `cancelled`. `--reason` is required, non-empty, and may be long.
+`--duplicate-of <ref>` is required for `duplicate` and refused for other kinds.
+Verification options, all optional: `--verify-command <text>`, `--verify-result <text>`,
+`--verify-commit <sha>` (must name a commit in the parent repository), and
+`--verify-dirty`. Closing a thread with a child that is not `closed` is refused, naming
+the children. Closing an already `closed` thread is refused. marrow does not run the
+command or judge the evidence.
+
+**Writes and versions.** `set` and `close` accept `--expect <sha256>`, a `version` from
+`show`. When given, the write is refused with exit `3` if the file's current hash
+differs. Without it, the command still refuses if the file changed between its own read
+and its write. Exit `3` means the record changed under the caller: run `show` again,
+review the latest record, and retry only if the decision still holds. A body edit
+changes the version. There is no stdin or bulk update interface; edit bodies in an
+editor.
+
+**Write protocol.** All mutations follow this sequence:
+
+1. Resolve the worktree's git directory with `git rev-parse --absolute-git-dir` run in
+   `.agents/`. Acquire `marrow-threads.lock` there by exclusive create, writing the
+   owner's pid, hostname, start time, and command as JSON. If it exists, exit `1` with
+   `thread: writer lock held (pid <n> on <host> since <time>): <path>. If no writer
+   remains, delete it by hand.` marrow never evicts a lock and never queues. The lock
+   file is outside the tracked tree. Release removes only a lock this process created.
+2. Ensure `.agents/.gitignore` contains `/threads/.tmp-*`, adding the line if needed.
+   Verify with `git check-ignore` that a reserved temp path is ignored and that no
+   tracked file already matches. A failure exits `1` before any record is touched. The
+   first `thread create` in a project performs this step, and that is the opt-in.
+   The new `.gitignore` is an ordinary working-memory change that `sync` commits.
+3. Parse every `threads/*.md` record and validate the whole graph. If any record is
+   invalid, or the graph has a cycle, an unresolved reference, or an alias conflict,
+   exit `1` and write nothing: `threads/<id>.md: <problem>; no records changed. Repair
+   the file by hand, then retry.` One line per problem.
+4. Apply the change to the in-memory graph and validate it again. A refusal exits `1`.
+5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it.
+   - `create` then publishes with `link(temp, final)`, which fails if `<final>` exists.
+     On collision it retries with a new random `<id>`. It never renames over an existing
+     record.
+   - `set` and `close` compare the target's current hash with the one read in step 3
+     (and `--expect` if given), then rename the temp file over the target. A mismatch
+     removes the temp file and exits `3`.
+6. Unlink only the temp name. If that fails after a `create` link, the record is
+   published: stdout still prints `created <project>#<id>`, stderr prints
+   `thread: published <project>#<id>; could not remove <temp>: <error>`, and the exit
+   code is `0`. Do not retry `create`. The leftover temp is ignored by git, excluded
+   by readers, and never modified later.
+7. Release the lock.
+
+Each mutation changes exactly one record. Readers never take the lock. A reader sees each
+record as absent or complete, and a scan of several files is not a snapshot. The
+rename in step 5 narrows but does not close the window in which an editor's save of the
+same file can be overwritten: a body edit landing after the final hash comparison and
+before the rename is lost. The lock coordinates marrow processes on one machine only. It
+does not coordinate machines. `sync` never refuses because of a temp file or a held
+lock, so a backup is always possible.
+
+**Incomplete reads.** `show` and `list` parse every record. They print usable results
+and name each invalid record on stderr as `threads/<id>.md: <problem>`, then end with
+`thread: incomplete — <n> invalid records` and exit `1`. They never present a queue as
+complete when a record was skipped. `show` of an unknown or invalid target exits `1`.
+
+**Status and doctor.** `status` appends a `<n> invalid thread records` signal to a
+project's `STATUS` when `threads/` contains any. `doctor` adds one `WARN` check per
+project naming invalid records and leftover reserved temp files (`threads/.tmp-*`), with
+the repair stated as editing or deleting them by hand. A project with no `threads/`
+directory is neither flagged nor required to have one. Neither command validates
+anything beyond record structure and graph rules.
+
+**Exit codes.** `0`: success (including a published `create` whose temp cleanup failed).
+`1`: failed operation or validation, invalid records, lock held, no or ambiguous
+project, or unresolved ref. `2`: usage error, including a missing verb, unknown verb or
+option, a missing required argument, and conflicting options. `3`: stale version, from
+`--expect` or the write-time recheck.
+
 ## `convention`
 
 ```
@@ -781,6 +932,10 @@ marrow detach old-project               # keep ordinary files; branch stays in t
 marrow detach old-project --vault-only  # remove clean local files; branch stays in the vault
 marrow doctor                          # verify marrow's setup and safety
 marrow grep "TODO" -C2                 # cross-project search, rg flags pass through
+marrow thread create "Ship the importer" --priority 1   # new tracked work in the current project
+marrow thread list --ready             # ready work (see list) in priority order
+marrow thread show k3v9qz              # record, ancestors, children, blockers, version
+marrow thread close k3v9qz --kind completed --reason "merged in abc1234"
 marrow convention                      # what should be inside .agents/
 marrow update                          # update the managed install (refuses a dev checkout)
 ```
