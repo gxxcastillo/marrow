@@ -5,6 +5,7 @@ import { countLabel, displayPath } from "./format";
 import { misplacedPlanFiles, unrecognizedRootFiles } from "./layout";
 import { persistenceBlockStatus, readCurrentState } from "./memory-files";
 import { PARENT_INSTRUCTION_FILENAMES, agentsBlockStatus, updateLabel } from "./project";
+import { threadHealth } from "./thread-graph";
 
 type Reporter = (msg: string) => void;
 
@@ -28,6 +29,7 @@ export async function checkProjectWorktrees(
   let wellPlacedPlans = 0;
   let recognizedRootFiles = 0;
   let wellformedCurrentStates = 0;
+  let healthyThreads = 0;
   for (const wt of presentWorktrees) {
     const projectDir = path.dirname(wt.path);
 
@@ -113,6 +115,16 @@ export async function checkProjectWorktrees(
     } else {
       wellformedCurrentStates++;
     }
+
+    // Threads are optional: a project with no threads/ directory passes. Only record
+    // structure and leftover reserved temp files are checked (`cli.md` → `thread`).
+    const threads = await threadHealth(wt.path);
+    const found = [
+      threads.invalid.length > 0 ? `${countLabel(threads.invalid.length, "invalid thread record")} (${threads.invalid.join(", ")})` : "",
+      threads.temps.length > 0 ? `${countLabel(threads.temps.length, "leftover temp file")} (${threads.temps.join(", ")})` : "",
+    ].filter(Boolean);
+    if (found.length > 0) warn(`${wt.branch}: threads/ has ${found.join(" and ")}; edit or delete them by hand`);
+    else healthyThreads++;
   }
   if (ignoredParents === presentWorktrees.length && presentWorktrees.length > 0) {
     ok(`.agents ignored for ${countLabel(presentWorktrees.length, "project parent")}`);
@@ -134,5 +146,8 @@ export async function checkProjectWorktrees(
   }
   if (wellformedCurrentStates === presentWorktrees.length && presentWorktrees.length > 0) {
     ok(`current-state.md stamps well formed for ${countLabel(presentWorktrees.length, "project worktree")}`);
+  }
+  if (healthyThreads === presentWorktrees.length && presentWorktrees.length > 0) {
+    ok(`thread records valid for ${countLabel(presentWorktrees.length, "project worktree")}`);
   }
 }

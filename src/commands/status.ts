@@ -9,6 +9,7 @@ import {
   readCurrentState,
 } from "../memory-files";
 import { unattachedBranches } from "../vault";
+import { threadHealth } from "../thread-graph";
 
 const PROGRESS_LINE = "checking project status...";
 // A floor, not a target: below this, LAST COMMIT (the most diagnostic column —
@@ -139,7 +140,10 @@ export async function statusCommand(marrowHome: string): Promise<number> {
       heavyTotal++;
       signals.push(`heavy worktree (${formatWeight(weightKb)})`);
     }
+    const threads = await threadHealth(wt.path);
+    if (threads.invalid.length > 0) signals.push(countLabel(threads.invalid.length, "invalid thread record"));
     for (const line of await blockedOnYouLines(wt.path)) blockers.push({ project: wt.branch, line });
+    for (const b of threads.userBlockers) blockers.push({ project: `${wt.branch}#${b.id}`, line: b.text });
     if (dirty > 0) dirtyTotal++;
     if (!ab) unpushedTotal++;
     if (ab) {
