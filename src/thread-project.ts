@@ -1,0 +1,51 @@
+// Project selection for `marrow thread`: --project or the worktree containing the cwd.
+// Never falls back to another project (spec/cli.md -> thread -> Project selection).
+
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "./git";
+
+export interface ThreadProject {
+  key: string; // stable identity; displayed as <key>#<id>
+  agentsPath: string;
+  parentDir: string;
+  names: string[]; // accepted as the `<project>#` prefix of a ref
+}
+
+const real = (p: string): string => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+const within = (dir: string, root: string): boolean => dir === root || dir.startsWith(root + path.sep);
+
+function toProject(wt: ProjectWorktree): ThreadProject | string {
+  if (wt.missing) return `thread: worktree directory missing at ${wt.path}; run \`marrow detach ${wt.branch}\` to clear the registration`;
+  const parentDir = path.dirname(wt.path);
+  return { key: wt.branch, agentsPath: wt.path, parentDir, names: [wt.branch, path.basename(parentDir)] };
+}
+
+// A string result is an error message.
+export async function resolveThreadProject(marrowHome: string, projectArg: string | undefined, cwd: string): Promise<ThreadProject | string> {
+  const all = await listProjectWorktrees(vaultDir(marrowHome));
+  if (projectArg !== undefined) {
+    const found = matchWorktrees(all, projectArg);
+    if (found.length === 0) return `thread: unknown project: ${projectArg}`;
+    if (found.length > 1) return `thread: ambiguous project ${projectArg} matches: ${found.map((w) => w.path).join(", ")}`;
+    return toProject(found[0]);
+  }
+
+  const here = real(cwd);
+  // Each worktree is matched by its deepest containing root: the worktree itself or its parent project directory.
+  const scored = all.flatMap((wt) => {
+    const roots = [real(wt.path), real(path.dirname(wt.path))].filter((root) => within(here, root));
+    return roots.length > 0 ? [{ wt, depth: Math.max(...roots.map((r) => r.length)) }] : [];
+  });
+  const best = Math.max(0, ...scored.map((s) => s.depth));
+  const winners = scored.filter((s) => s.depth === best && best > 0);
+  if (winners.length === 0) return `thread: no attached project contains ${cwd}; run inside a project or pass --project`;
+  if (winners.length > 1) return `thread: ${cwd} is inside several projects (${winners.map((w) => w.wt.branch).join(", ")}); pass --project`;
+  return toProject(winners[0].wt);
+}

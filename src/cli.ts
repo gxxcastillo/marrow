@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import { parseArgs } from "node:util";
 import path from "node:path";
 import { attachCommand } from "./commands/attach";
 import { conventionCommand } from "./commands/convention";
@@ -11,22 +9,9 @@ import { publishCommand } from "./commands/publish";
 import { refreshCommand } from "./commands/refresh";
 import { statusCommand } from "./commands/status";
 import { syncCommand } from "./commands/sync";
+import { threadGroup } from "./commands/thread";
 import { updateCommand } from "./commands/update";
-import { vaultDir } from "./git";
-
-interface Context { marrowHome: string; toolRoot: string }
-interface Parsed { values: Record<string, string | boolean | undefined>; positionals: string[] }
-interface Command {
-  args: string; // argument syntax after the command name; the only copy of it
-  summary: string;
-  options?: Record<string, { type: "string" | "boolean"; short?: string; default?: string | boolean; desc?: string }>;
-  minArgs?: number; // required positionals; fewer prints usage and exits 2
-  maxArgs?: number; // upper bound on positionals; more prints usage and exits 2 (default: unlimited)
-  raw?: boolean; // skip parsing — args reach the command verbatim (grep -> rg)
-  skipVaultCheck?: boolean; // opt-out, not opt-in: a command that forgets this still gets the vault guard
-  help?: string; // optional paragraph appended to `<command> --help`, beyond options and the one-line summary
-  run: (parsed: Parsed, ctx: Context) => Promise<number>;
-}
+import { runCommand, usageText, type Command } from "./cli-core";
 
 const COMMANDS: Record<string, Command> = {
   init: {
@@ -118,6 +103,8 @@ const COMMANDS: Record<string, Command> = {
     run: ({ positionals }, ctx) => grepCommand(positionals[0], positionals.slice(1), ctx.marrowHome),
   },
 
+  thread: threadGroup,
+
   convention: {
     args: "", maxArgs: 0,
     summary: "print CONVENTION.md",
@@ -137,46 +124,6 @@ const COMMANDS: Record<string, Command> = {
   },
 };
 
-function invocation(name: string): string {
-  const { args } = COMMANDS[name];
-  return args ? `${name} ${args}` : name;
-}
-
-function usageText(): string {
-  const width = Math.max(...Object.keys(COMMANDS).map((name) => invocation(name).length));
-  const commands = Object.entries(COMMANDS).map(
-    ([name, cmd]) => `  ${invocation(name).padEnd(width)}  ${cmd.summary}`,
-  );
-  return [
-    "usage: marrow <command> [args]",
-    "",
-    "Commands:",
-    ...commands,
-    "",
-    "Flags:",
-    `  ${"-h, --help".padEnd(width)}  print this message`,
-    `  ${"-v, --version".padEnd(width)}  print the tool version`,
-  ].join("\n");
-}
-
-// `<command> --help`: usage line, summary, every documented option, and the
-// command's own help paragraph if it has one — generated from the same table
-// that drives dispatch and global --help. cli.md syntax must match it.
-function commandHelp(name: string): string {
-  const cmd = COMMANDS[name];
-  const lines = [`usage: marrow ${invocation(name)}`, cmd.summary];
-
-  const documented = Object.entries(cmd.options ?? {}).filter(([, opt]) => opt.desc);
-  if (documented.length > 0) {
-    const flag = ([key, opt]: (typeof documented)[number]) => `--${key}${opt.short ? `, -${opt.short}` : ""}`;
-    const width = Math.max(...documented.map((entry) => flag(entry).length));
-    lines.push("", "Options:", ...documented.map((entry) => `  ${flag(entry).padEnd(width)}  ${entry[1].desc}`));
-  }
-
-  if (cmd.help) lines.push("", cmd.help);
-  return lines.join("\n");
-}
-
 // The version comes from the tool's own package.json, resolved from the install
 // location like templates/ and CONVENTION.md — never from MARROW_HOME.
 async function toolVersion(toolRoot: string): Promise<string> {
@@ -184,11 +131,11 @@ async function toolVersion(toolRoot: string): Promise<string> {
   return `marrow ${pkg.version ?? "unknown"}`;
 }
 
-export async function main(argv: string[], marrowHome: string, toolRoot: string): Promise<number> {
+export async function main(argv: string[], marrowHome: string, toolRoot: string, cwd = process.cwd()): Promise<number> {
   const [name, ...rest] = argv;
 
   if (name === "-h" || name === "--help") {
-    console.log(usageText());
+    console.log(usageText(COMMANDS));
     return 0;
   }
   if (name === "-v" || name === "--version") {
@@ -196,41 +143,11 @@ export async function main(argv: string[], marrowHome: string, toolRoot: string)
     return 0;
   }
 
-  const cmd = COMMANDS[name];
-  if (!cmd) {
-    console.error(usageText());
+  if (name === undefined || !Object.hasOwn(COMMANDS, name)) {
+    console.error(usageText(COMMANDS));
     return 2;
   }
-
-  if (!cmd.raw && (rest.includes("-h") || rest.includes("--help"))) {
-    console.log(commandHelp(name));
-    return 0;
-  }
-
-  if (!cmd.skipVaultCheck && !existsSync(vaultDir(marrowHome))) {
-    console.error(`no vault at ${vaultDir(marrowHome)} — run \`marrow init\``);
-    return 1;
-  }
-
-  let parsed: Parsed;
-  if (cmd.raw) {
-    parsed = { values: {}, positionals: rest };
-  } else {
-    try {
-      parsed = parseArgs({ args: rest, options: cmd.options ?? {}, allowPositionals: true }) as Parsed;
-    } catch (err) {
-      console.error(`marrow ${name}: ${err instanceof Error ? err.message : String(err)}`);
-      console.error(`usage: marrow ${invocation(name)}`);
-      return 2;
-    }
-  }
-
-  if (parsed.positionals.length < (cmd.minArgs ?? 0) || parsed.positionals.length > (cmd.maxArgs ?? Infinity)) {
-    console.error(`usage: marrow ${invocation(name)}`);
-    return 2;
-  }
-
-  return cmd.run(parsed, { marrowHome, toolRoot });
+  return runCommand(name, COMMANDS[name], rest, { marrowHome, toolRoot, cwd });
 }
 
 export async function run(): Promise<number> {

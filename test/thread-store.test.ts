@@ -1,0 +1,282 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { git } from "../src/git";
+import { loadThreads, sha256Hex } from "../src/thread-graph";
+import { applyClose, applySet } from "../src/thread-ops";
+import { createThread, updateThread, type StoreEnv, type WriteResult } from "../src/thread-store";
+import { addProjectWorktree, makeFixture, type Fixture } from "./fixtures";
+
+let fx: Fixture;
+let agents: string;
+let env: StoreEnv;
+
+beforeEach(async () => {
+  fx = await makeFixture();
+  agents = await addProjectWorktree(fx, "proj");
+  env = { agentsPath: agents };
+});
+afterEach(() => fx.cleanup());
+
+const file = (id: string) => path.join(agents, "threads", `${id}.md`);
+const idOf = (r: WriteResult): string => {
+  if (!r.ok) throw new Error(r.messages.join("; "));
+  return r.id;
+};
+const tempFiles = async () => (await readdir(path.join(agents, "threads"))).filter((n) => n.startsWith(".tmp-"));
+const retitle = (title: string) => (t: { record: any; body: string; hash: string }, records: any) =>
+  applySet(t, records, { title });
+const lockPath = async () => path.join((await git(["rev-parse", "--absolute-git-dir"], agents)).stdout, "marrow-threads.lock");
+
+describe("create", () => {
+  test("publishes a complete record, installs the ignore rule, leaves no temp or lock", async () => {
+    const id = idOf(await createThread(env, { title: "First", priority: 1 }));
+    const { records, problems } = await loadThreads(agents);
+    expect(problems).toEqual([]);
+    expect(records.get(id)?.record).toMatchObject({ title: "First", priority: 1, status: "open" });
+    expect(await readFile(path.join(agents, ".gitignore"), "utf8")).toContain("/threads/.tmp-*");
+    expect(await tempFiles()).toEqual([]);
+    expect(await Bun.file(await lockPath()).exists()).toBe(false);
+  });
+
+  test("keeps existing .gitignore lines and adds the rule once", async () => {
+    await writeFile(path.join(agents, ".gitignore"), "scratch/");
+    await createThread(env, { title: "A" });
+    await createThread(env, { title: "B" });
+    expect(await readFile(path.join(agents, ".gitignore"), "utf8")).toBe("scratch/\n/threads/.tmp-*\n");
+  });
+
+  test("retries with a new id when the final path appears before the link, and never touches it", async () => {
+    const ids = ["aaaaaa", "bbbbbb"];
+    let planted = "";
+    const r = await createThread({
+      ...env,
+      hooks: {
+        newId: () => ids.shift() ?? "cccccc",
+        beforeLink: async (final) => {
+          if (planted === "") {
+            planted = final;
+            await writeFile(final, "someone else's file\n");
+          }
+        },
+      },
+    }, { title: "Collide" });
+    expect(idOf(r)).toBe("bbbbbb");
+    expect(await readFile(planted, "utf8")).toBe("someone else's file\n");
+    expect(await tempFiles()).toEqual([]);
+  });
+
+  test("refuses a reference to a missing thread and writes nothing", async () => {
+    const r = await createThread(env, { title: "Orphan", parent: "zzzzzz" });
+    expect(r).toMatchObject({ ok: false, code: 1 });
+    expect((await loadThreads(agents)).records.size).toBe(0);
+  });
+
+  test("two concurrent subprocess writers both publish distinct records", async () => {
+    const script = path.join(import.meta.dir, "thread-writer.ts");
+    const procs = ["one", "two", "three", "four"].map((title) =>
+      Bun.spawn(["bun", script, agents, title], { stdout: "pipe", stderr: "pipe" }));
+    const outputs = await Promise.all(procs.map(async (p) => ({ out: await new Response(p.stdout).text(), code: await p.exited })));
+    const results = outputs.map((o) => JSON.parse(o.out) as WriteResult);
+    // The writer lock serializes: each either published or reported the busy lock; none corrupted.
+    const published = results.filter((r) => r.ok);
+    const busy = results.filter((r) => !r.ok);
+    expect(published.length).toBeGreaterThanOrEqual(1);
+    for (const r of busy) expect(r).toMatchObject({ ok: false, code: 1, messages: [expect.stringContaining("writer lock held")] });
+    const { records, problems } = await loadThreads(agents);
+    expect(problems).toEqual([]);
+    expect(records.size).toBe(published.length);
+    expect(await Bun.file(await lockPath()).exists()).toBe(false);
+  });
+});
+
+describe("writer lock", () => {
+  test("a held lock refuses a writer with owner diagnostics, and readers still work", async () => {
+    const id = idOf(await createThread(env, { title: "Existing" }));
+    await writeFile(await lockPath(), JSON.stringify({ pid: 4242, host: "other-host", started_at: "2026-11-09T00:00:00Z", token: "x" }));
+    const r = await createThread(env, { title: "Blocked" });
+    expect(r).toMatchObject({ ok: false, code: 1 });
+    expect(!r.ok && r.messages[0]).toContain("pid 4242 on other-host since 2026-11-09T00:00:00Z");
+    expect((await loadThreads(agents)).records.has(id)).toBe(true); // no reader lock
+    expect(await Bun.file(await lockPath()).exists()).toBe(true); // never evicted or released by the loser
+  });
+
+  test("an unreadable leftover lock still refuses without eviction", async () => {
+    await mkdir(agents, { recursive: true });
+    await writeFile(await lockPath(), "garbage");
+    expect(await createThread(env, { title: "Nope" })).toMatchObject({ ok: false, code: 1 });
+    expect(await readFile(await lockPath(), "utf8")).toBe("garbage");
+  });
+
+  test("the lock is not tracked or visible to git status", async () => {
+    await createThread(env, { title: "T" });
+    await writeFile(await lockPath(), "{}");
+    expect((await git(["status", "--porcelain"], agents)).stdout).not.toContain("lock");
+  });
+});
+
+describe("blocked mutations", () => {
+  test("one malformed record blocks every mutation with named repair guidance", async () => {
+    const id = idOf(await createThread(env, { title: "Good" }));
+    await writeFile(file("badbad"), "not a record\n");
+    const create = await createThread(env, { title: "More" });
+    expect(create).toMatchObject({ ok: false, code: 1 });
+    expect(!create.ok && create.messages).toEqual([
+      "threads/badbad.md: metadata block must start at byte 0 with a ```json fence; no records changed. Repair the file by hand, then retry.",
+    ]);
+    const update = await updateThread(env, id, retitle("New"));
+    expect(update).toMatchObject({ ok: false, code: 1 });
+    const { records, problems } = await loadThreads(agents); // reads still expose the usable record
+    expect(records.get(id)?.record.title).toBe("Good");
+    expect(problems).toHaveLength(1);
+  });
+
+  test("an invalid graph (hand-made cycle) blocks mutation", async () => {
+    const a = idOf(await createThread(env, { title: "A" }));
+    const b = idOf(await createThread(env, { title: "B", blockedBy: [a] }));
+    const text = await readFile(file(a), "utf8");
+    await writeFile(file(a), text.replace('"blocked_by": []', `"blocked_by": ["${b}"]`));
+    const r = await createThread(env, { title: "C" });
+    expect(!r.ok && r.messages.join("\n")).toContain("blocked_by cycle");
+  });
+
+  test("a future-schema record blocks mutation", async () => {
+    const id = idOf(await createThread(env, { title: "A" }));
+    const text = await readFile(file(id), "utf8");
+    await writeFile(file(id), text.replace('"schema": 1', '"schema": 2'));
+    const r = await updateThread(env, id, retitle("B"));
+    expect(!r.ok && r.messages[0]).toContain("unsupported schema");
+  });
+});
+
+describe("update", () => {
+  test("rewrites one record atomically and preserves the body and unknown keys", async () => {
+    const id = idOf(await createThread(env, { title: "Old" }));
+    const text = await readFile(file(id), "utf8");
+    await writeFile(file(id), text.replace('"created_at"', '"x_custom": 7,\n  "created_at"').replace("## Context", "## Context\n\nhand-written note"));
+    expect(idOf(await updateThread(env, id, retitle("New")))).toBe(id);
+    const after = await readFile(file(id), "utf8");
+    expect(after).toContain('"title": "New"');
+    expect(after).toContain('"x_custom": 7');
+    expect(after).toContain("hand-written note");
+    expect(await tempFiles()).toEqual([]);
+  });
+
+  test("a stale --expect version exits 3 and changes nothing; a body edit invalidates the token", async () => {
+    const id = idOf(await createThread(env, { title: "T" }));
+    const version = (await loadThreads(agents)).records.get(id)!.hash;
+    await writeFile(file(id), (await readFile(file(id), "utf8")) + "\nadded prose\n");
+    const stale = await updateThread(env, id, retitle("X"), { expect: version });
+    expect(stale).toMatchObject({ ok: false, code: 3 });
+    expect((await loadThreads(agents)).records.get(id)!.record.title).toBe("T");
+    const fresh = (await loadThreads(agents)).records.get(id)!.hash;
+    expect(idOf(await updateThread(env, id, retitle("X"), { expect: fresh }))).toBe(id);
+  });
+
+  test("an editor change before the final hash check is detected (exit 3) and preserved", async () => {
+    const id = idOf(await createThread(env, { title: "T" }));
+    const edited = (await readFile(file(id), "utf8")) + "\neditor change\n";
+    const r = await updateThread({
+      ...env,
+      hooks: { beforeRecheck: async () => void (await writeFile(file(id), edited)) },
+    }, id, retitle("Mine"));
+    expect(r).toMatchObject({ ok: false, code: 3 });
+    expect(await readFile(file(id), "utf8")).toBe(edited);
+    expect(await tempFiles()).toEqual([]);
+  });
+
+  test("documented gap: an editor save between the final check and the rename is overwritten", async () => {
+    const id = idOf(await createThread(env, { title: "T" }));
+    const edited = (await readFile(file(id), "utf8")) + "\nlost editor change\n";
+    const r = await updateThread({
+      ...env,
+      hooks: { afterRecheck: async () => void (await writeFile(file(id), edited)) },
+    }, id, retitle("Mine"));
+    expect(r.ok).toBe(true); // not prevented, by contract (spec/safety.md -> Known gaps)
+    const after = await readFile(file(id), "utf8");
+    expect(after).toContain('"title": "Mine"');
+    expect(after).not.toContain("lost editor change");
+  });
+
+  test("close and reopen round-trip through the store", async () => {
+    const parent = idOf(await createThread(env, { title: "Parent" }));
+    const child = idOf(await createThread(env, { title: "Child", parent }));
+    const close = (id: string) => updateThread(env, id, (t, records) =>
+      applyClose(t, records, { kind: "completed", reason: "done" }, async () => true));
+    expect(await close(parent)).toMatchObject({ ok: false, code: 1, messages: [expect.stringContaining("unfinished children")] });
+    idOf(await close(child));
+    idOf(await close(parent));
+    // Reopening a child under a closed parent would leave an invalid graph, so it is refused.
+    expect(await updateThread(env, child, (t, records) => applySet(t, records, { status: "open" })))
+      .toMatchObject({ ok: false, code: 1, messages: [expect.stringContaining("closed but child")] });
+    idOf(await updateThread(env, parent, (t, records) => applySet(t, records, { status: "open" })));
+    idOf(await updateThread(env, child, (t, records) => applySet(t, records, { status: "open" })));
+    expect((await loadThreads(agents)).records.get(child)!.record).toMatchObject({ status: "open", resolution: null });
+  });
+
+  test("an unknown thread is an error", async () => {
+    await createThread(env, { title: "T" });
+    expect(await updateThread(env, "zzzzzz", retitle("X"))).toMatchObject({ ok: false, code: 1 });
+  });
+});
+
+describe("temp files and interrupted writes", () => {
+  test("failure after link but before unlink leaves a valid record, warns, and exits ok", async () => {
+    const r = await createThread({
+      ...env,
+      hooks: { unlink: async () => { throw new Error("EPERM: simulated"); } },
+    }, { title: "Survivor" });
+    const id = idOf(r);
+    expect(r.ok && r.warnings[0]).toContain(`published ${id}; could not remove`);
+    const { records, problems } = await loadThreads(agents);
+    expect(problems).toEqual([]);
+    expect(records.has(id)).toBe(true);
+    const temps = await tempFiles();
+    expect(temps).toHaveLength(1);
+    // The leftover is a hard link of the final record, byte-identical, and not read as a record.
+    expect(sha256Hex(new Uint8Array(await readFile(path.join(agents, "threads", temps[0]))))).toBe(records.get(id)!.hash);
+  });
+
+  test("active and abandoned reserved temp files are never staged by git add -A", async () => {
+    await createThread({ ...env, hooks: { unlink: async () => { throw new Error("simulated"); } } }, { title: "A" });
+    await writeFile(path.join(agents, "threads", ".tmp-zzzzzz-1-deadbeef"), "partial");
+    await git(["add", "-A"], agents);
+    const staged = (await git(["diff", "--cached", "--name-only"], agents)).stdout.split("\n");
+    expect(staged.filter((n) => n.includes(".tmp-"))).toEqual([]);
+    expect(staged.some((n) => n.endsWith(".md") && n.startsWith("threads/"))).toBe(true);
+    expect(staged).toContain(".gitignore");
+  });
+
+  test("a concurrent git add -A while a writer holds its temp file stages only complete records", async () => {
+    let staged: string[] = [];
+    const id = idOf(await createThread({
+      ...env,
+      hooks: {
+        beforeLink: async () => {
+          await git(["add", "-A"], agents);
+          staged = (await git(["diff", "--cached", "--name-only"], agents)).stdout.split("\n");
+        },
+      },
+    }, { title: "During sync" }));
+    expect(staged.filter((n) => n.includes(".tmp-"))).toEqual([]);
+    expect(staged.some((n) => n.includes(id))).toBe(false);
+  });
+
+  test("a leftover temp file from a crashed writer does not block writes or reads", async () => {
+    await mkdir(path.join(agents, "threads"), { recursive: true });
+    await writeFile(path.join(agents, "threads", ".tmp-aaaaaa-99999-cafebabe"), "```json\npartial");
+    const id = idOf(await createThread(env, { title: "After crash" }));
+    const { records, problems } = await loadThreads(agents);
+    expect(problems).toEqual([]);
+    expect([...records.keys()]).toEqual([id]);
+  });
+
+  test("refuses when reserved temp paths are already tracked", async () => {
+    await mkdir(path.join(agents, "threads"), { recursive: true });
+    await writeFile(path.join(agents, "threads", ".tmp-tracked"), "x");
+    await git(["add", "-f", "threads/.tmp-tracked"], agents);
+    const r = await createThread(env, { title: "T" });
+    expect(!r.ok && r.messages[0]).toContain("reserved temp files are tracked");
+    await rm(path.join(agents, "threads", ".tmp-tracked"));
+  });
+});

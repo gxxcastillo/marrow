@@ -1,0 +1,331 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { main } from "../src/cli";
+import { git } from "../src/git";
+import { loadThreads } from "../src/thread-graph";
+import { addProjectWorktree, makeFixture, setTestIdentity, type Fixture } from "./fixtures";
+import { captureLogs } from "./helpers";
+
+let fx: Fixture;
+let agents: string;
+let projectDir: string;
+
+beforeEach(async () => {
+  fx = await makeFixture();
+  agents = await addProjectWorktree(fx, "proj");
+  projectDir = path.dirname(agents);
+});
+afterEach(() => fx.cleanup());
+
+const run = (argv: string[], cwd?: string) => captureLogs(() => main(argv, fx.marrowHome, fx.toolRoot, cwd));
+const thread = (...args: string[]) => run(["thread", ...args, "--project", "proj"]);
+const created = async (...args: string[]): Promise<string> => {
+  const r = await thread("create", ...args);
+  expect(r.errLines).toEqual([]);
+  expect(r.code).toBe(0);
+  return r.outLines[0].replace("created proj#", "");
+};
+const lines = (r: { outLines: string[] }): string[] => r.outLines.join("\n").split("\n").filter(Boolean);
+const file = (id: string) => path.join(agents, "threads", `${id}.md`);
+const jsonOf = async (...args: string[]) => JSON.parse((await thread(...args, "--json")).outLines.join("\n"));
+
+describe("thread dispatch", () => {
+  test("the global usage lists the group, and the group help lists every verb", async () => {
+    expect((await run(["--help"])).outLines.join("\n")).toContain("thread <verb> [args]");
+    const help = await run(["thread", "--help"]);
+    expect(help.code).toBe(0);
+    for (const verb of ["create", "show", "list", "set", "close"]) expect(help.outLines.join("\n")).toContain(verb);
+  });
+
+  test("a verb's --help documents its options and exits 0", async () => {
+    const r = await run(["thread", "close", "--help"]);
+    expect(r.code).toBe(0);
+    expect(r.outLines[0]).toContain("usage: marrow thread close <ref> --kind <kind> --reason <text>");
+    expect(r.outLines.join("\n")).toContain("--duplicate-of");
+    expect((await run(["thread", "show", "-h"])).code).toBe(0);
+  });
+
+  test("a missing or unknown verb prints the group usage to stderr and exits 2", async () => {
+    for (const argv of [["thread"], ["thread", "frobnicate"]]) {
+      const r = await run(argv);
+      expect(r.code).toBe(2);
+      expect(r.outLines).toEqual([]);
+      expect(r.errLines.join("\n")).toContain("usage: marrow thread <verb> [args]");
+    }
+  });
+
+  test("bad usage exits 2 with the verb's usage line", async () => {
+    const cases: string[][] = [
+      ["show"], ["show", "a", "b"], ["create"], ["create", "t", "--bogus"], ["create", "t", "--priority", "9"],
+      ["close", "abc", "--reason", "r"], ["close", "abc", "--kind", "completed"], ["close", "abc", "--kind", "bogus", "--reason", "r"],
+      ["list", "extra"], ["list", "--state", "weird"], ["set", "abc"], ["set", "abc", "--status", "weird"],
+      ["set", "abc", "--expect", "nothex", "--title", "x"],
+    ];
+    for (const args of cases) {
+      const r = await thread(...args);
+      expect({ args, code: r.code }).toEqual({ args, code: 2 });
+      expect(r.errLines.join("\n")).toContain("usage: marrow thread");
+    }
+    expect((await thread("set", "abc", "--parent", "x", "--no-parent")).code).toBe(2);
+    expect((await thread("set", "abc", "--user-blocker", "x", "--no-user-blocker")).code).toBe(2);
+    expect((await thread("set", "abc", "--status", "closed")).code).toBe(1); // unknown ref reached before the op refusal
+  });
+
+  test("set --status closed is a usage error that points at close", async () => {
+    const id = await created("T");
+    const r = await thread("set", id, "--status", "closed");
+    expect(r.code).toBe(2);
+    expect(r.errLines.join("\n")).toContain("marrow thread close");
+  });
+
+  test("existing commands keep their help and error contracts", async () => {
+    expect((await run(["sync", "--help"])).outLines[0].split("\n")[0]).toBe("usage: marrow sync [project...] [-m <msg>]");
+    const bad = await run(["status", "extra"]);
+    expect(bad.code).toBe(2);
+    expect(bad.errLines).toEqual(["usage: marrow status"]);
+  });
+});
+
+describe("project selection", () => {
+  test("the cwd inside the project, its .agents, or a subdirectory selects it", async () => {
+    await mkdir(path.join(projectDir, "src", "deep"), { recursive: true });
+    await created("Here");
+    for (const cwd of [projectDir, agents, path.join(projectDir, "src", "deep")]) {
+      const r = await run(["thread", "list"], cwd);
+      expect(r.code).toBe(0);
+      expect(r.outLines.join("\n")).toContain("Here");
+    }
+  });
+
+  test("outside every project and unknown names exit 1 with no fallback", async () => {
+    await created("Here");
+    const outside = await run(["thread", "list"], fx.root);
+    expect(outside.code).toBe(1);
+    expect(outside.errLines.join("\n")).toContain("no attached project contains");
+    const unknown = await run(["thread", "list", "--project", "nope"]);
+    expect(unknown.code).toBe(1);
+    expect(unknown.errLines.join("\n")).toContain("unknown project: nope");
+  });
+
+  test("a second project is never touched by another project's command", async () => {
+    const other = await addProjectWorktree(fx, "other");
+    await created("Mine");
+    const r = await run(["thread", "list", "--project", "other"]);
+    expect(r.outLines).toEqual(["No threads."]);
+    expect(await Bun.file(path.join(other, "threads")).exists()).toBe(false);
+  });
+});
+
+describe("create, show, list", () => {
+  test("create → list → show round trip, with aliases and project-qualified refs", async () => {
+    const a = await created("Alpha", "--priority", "1", "--alias", "alpha");
+    const z = await created("Zed", "--priority", "3");
+    const b = await created("Beta", "--parent", "alpha", "--blocked-by", z);
+    const list = await thread("list");
+    expect(lines(list)).toEqual([`${a}  P1  open  Alpha  (alpha)`, `${b}  P2  open  Beta  [blocked]`, `${z}  P3  open  Zed`]);
+
+    const shown = await jsonOf("show", `proj#${b}`);
+    expect(shown.record).toMatchObject({ id: b, parent: a, blocked_by: [z] });
+    expect(shown.ancestors.map((x: any) => x.id)).toEqual([a]);
+    expect(shown.blockers[0]).toMatchObject({ id: z, status: "open" });
+    expect(shown.blocked).toBe(true);
+    expect(shown.version).toBe((await loadThreads(agents)).records.get(b)!.hash);
+
+    const text = await thread("show", "alpha");
+    expect(text.code).toBe(0);
+    expect(text.outLines.join("\n")).toContain("Children:");
+    expect(text.outLines.join("\n")).toContain(`aliases: alpha`);
+    expect(text.outLines.join("\n")).toMatch(/version: [0-9a-f]{64}  \(pass as --expect to set\/close\)/);
+  });
+
+  test("list filters: ready, state, blocked-on-user, parent, all", async () => {
+    const a = await created("A");
+    const b = await created("B", "--blocked-by", a);
+    const c = await created("C");
+    expect((await thread("set", c, "--user-blocker", "approve the plan")).code).toBe(0);
+    const d = await created("D", "--parent", a);
+    expect((await thread("set", d, "--status", "deferred")).code).toBe(0);
+    const ids = async (...args: string[]) => lines(await thread("list", ...args)).map((l) => l.split("  ")[0]);
+
+    expect(await ids("--ready")).toEqual(["No threads."]); // a waits on its unfinished child d
+    expect(await ids("--blocked-on-user")).toEqual([c]);
+    expect(await ids("--state", "deferred")).toEqual([d]);
+    expect(await ids("--parent", a)).toEqual([d]);
+    expect((await ids()).sort()).toEqual([a, b, c, d].sort());
+
+    expect((await thread("close", d, "--kind", "cancelled", "--reason", "no longer needed")).code).toBe(0);
+    expect(await ids("--ready")).toEqual([a]);
+    expect(await ids()).not.toContain(d);
+    expect(await ids("--all")).toContain(d);
+    expect(await ids("--state", "closed")).toEqual([d]);
+    const json = await jsonOf("list", "--all");
+    expect(json).toHaveLength(4);
+    expect(json.find((r: any) => r.id === b).blocked).toBe(true);
+  });
+
+  test("an unknown ref exits 1", async () => {
+    const r = await thread("show", "nope00");
+    expect(r.code).toBe(1);
+    expect(r.errLines.join("\n")).toContain("unknown thread");
+  });
+});
+
+describe("set and close", () => {
+  test("set changes fields, clears nullable ones, and manages blockers and aliases", async () => {
+    const a = await created("A");
+    const b = await created("B");
+    const c = await created("C");
+    expect((await thread("set", b, "--title", "B2", "--priority", "0", "--parent", a, "--add-blocker", c, "--add-alias", "bee", "--user-blocker", "need sign-off")).outLines)
+      .toEqual([`updated proj#${b}`]);
+    expect((await jsonOf("show", "bee")).record).toMatchObject({ title: "B2", priority: 0, parent: a, blocked_by: [c], aliases: ["bee"], user_blocker: "need sign-off" });
+    expect((await thread("set", b, "--no-parent", "--no-user-blocker", "--remove-blocker", c, "--remove-alias", "bee")).code).toBe(0);
+    expect((await jsonOf("show", b)).record).toMatchObject({ parent: null, blocked_by: [], aliases: [], user_blocker: null });
+    expect((await thread("set", b, "--remove-blocker", c)).code).toBe(1);
+  });
+
+  test("set with no field option is a usage error", async () => {
+    const id = await created("A");
+    expect((await thread("set", id)).code).toBe(2);
+  });
+
+  test("a body edit invalidates --expect, exit 3, and nothing changes", async () => {
+    const id = await created("A");
+    const version = (await jsonOf("show", id)).version;
+    await writeFile(file(id), (await readFile(file(id), "utf8")) + "\nprose added in an editor\n");
+    const stale = await thread("set", id, "--title", "B", "--expect", version);
+    expect(stale.code).toBe(3);
+    expect(stale.errLines.join("\n")).toContain("review it");
+    expect((await jsonOf("show", id)).record.title).toBe("A");
+    expect((await thread("set", id, "--title", "B", "--expect", (await jsonOf("show", id)).version)).code).toBe(0);
+  });
+
+  test("cycles, active-with-blocker, and unfinished children are refused with exit 1", async () => {
+    const a = await created("A");
+    const b = await created("B", "--parent", a);
+    expect((await thread("set", b, "--add-blocker", a)).errLines.join("\n")).toContain("wait cycle");
+    expect((await thread("set", a, "--parent", b)).errLines.join("\n")).toContain("cycle");
+    expect((await thread("close", a, "--kind", "completed", "--reason", "r")).errLines.join("\n")).toContain("unfinished children");
+    expect((await thread("set", a, "--user-blocker", "ask")).code).toBe(0);
+    expect((await thread("set", a, "--status", "active")).errLines.join("\n")).toContain("user blocker");
+  });
+
+  test("close verifies a supplied commit against the parent repo, records evidence, and reopen clears it", async () => {
+    await git(["init", "-q", "-b", "main"], projectDir);
+    await setTestIdentity(projectDir);
+    await Bun.write(path.join(projectDir, "f.txt"), "x");
+    await git(["add", "f.txt"], projectDir);
+    await git(["commit", "-q", "-m", "init"], projectDir);
+    const sha = (await git(["rev-parse", "--short", "HEAD"], projectDir)).stdout;
+    const id = await created("Ship");
+
+    const bad = await thread("close", id, "--kind", "completed", "--reason", "done", "--verify-commit", "deadbee");
+    expect(bad.code).toBe(1);
+    expect(bad.errLines.join("\n")).toContain("does not exist");
+
+    const ok = await thread("close", id, "--kind", "completed", "--reason", "merged", "--verify-command", "bun test", "--verify-result", "pass", "--verify-commit", sha, "--verify-dirty");
+    expect(ok.outLines).toEqual([`closed proj#${id}`]);
+    const closed = (await jsonOf("show", id)).record;
+    expect(closed).toMatchObject({ status: "closed", resolution: { kind: "completed", reason: "merged" }, verification: { command: "bun test", result: "pass", commit: sha, dirty: true } });
+    expect((await thread("close", id, "--kind", "completed", "--reason", "again")).code).toBe(1);
+
+    expect((await thread("set", id, "--status", "open")).code).toBe(0);
+    expect((await jsonOf("show", id)).record).toMatchObject({ status: "open", resolution: null, verification: null });
+  });
+
+  test("duplicate close needs a different existing thread", async () => {
+    const a = await created("A");
+    const b = await created("B");
+    expect((await thread("close", b, "--kind", "duplicate", "--reason", "same")).code).toBe(1);
+    expect((await thread("close", b, "--kind", "duplicate", "--reason", "same", "--duplicate-of", b)).code).toBe(1);
+    expect((await thread("close", b, "--kind", "duplicate", "--reason", "same", "--duplicate-of", a)).code).toBe(0);
+    expect((await jsonOf("show", b)).record.resolution).toEqual({ kind: "duplicate", reason: "same", duplicate_of: a });
+  });
+});
+
+describe("invalid records", () => {
+  test("one bad record blocks every mutation with named guidance; reads stay usable but incomplete", async () => {
+    const id = await created("Good");
+    await writeFile(file("badbad"), "not a record\n");
+
+    for (const args of [["create", "More"], ["set", id, "--title", "X"], ["close", id, "--kind", "completed", "--reason", "r"]]) {
+      const r = await thread(...args);
+      expect(r.code).toBe(1);
+      expect(r.errLines.join("\n")).toContain("threads/badbad.md: ");
+      expect(r.errLines.join("\n")).toContain("no records changed. Repair the file by hand, then retry.");
+    }
+    expect((await loadThreads(agents)).records.get(id)!.record.title).toBe("Good");
+
+    const list = await thread("list");
+    expect(list.code).toBe(1);
+    expect(lines(list)).toEqual([`${id}  P2  open  Good`]);
+    expect(list.errLines).toEqual([expect.stringContaining("threads/badbad.md: "), "thread: incomplete — 1 invalid records"]);
+    const show = await thread("show", id);
+    expect(show.code).toBe(1);
+    expect(show.outLines.join("\n")).toContain("Good");
+    expect((await thread("show", "badbad")).code).toBe(1);
+  });
+});
+
+describe("status, doctor, and sync", () => {
+  test("status and doctor name invalid records and leftover temp files; clean projects pass", async () => {
+    await created("Fine");
+    const clean = (await run(["status"])).outLines.join("\n");
+    expect(clean).not.toContain("invalid thread record");
+    expect((await run(["doctor", "--verbose"])).outLines.join("\n")).toContain("thread records valid for 1 project worktree");
+
+    await writeFile(file("badbad"), "nope\n");
+    await writeFile(path.join(agents, "threads", ".tmp-aaaaaa-1-abcd1234"), "partial");
+    expect((await run(["status"])).outLines.join("\n")).toContain("1 invalid thread record");
+    const doctor = (await run(["doctor"])).outLines.join("\n");
+    expect(doctor).toContain("proj: threads/ has 1 invalid thread record (threads/badbad.md) and 1 leftover temp file (.tmp-aaaaaa-1-abcd1234); edit or delete them by hand");
+  });
+
+  test("status lists user blockers on open and active threads, not deferred or closed ones", async () => {
+    const open = await created("Open decision");
+    expect((await thread("set", open, "--user-blocker", "pick a lint tool")).code).toBe(0);
+    const parked = await created("Parked decision");
+    expect((await thread("set", parked, "--user-blocker", "parked question", "--status", "deferred")).code).toBe(0);
+    const out = (await run(["status"])).outLines.join("\n");
+    expect(out).toContain("1 blocked on you");
+    expect(out).toContain(`proj#${open}: pick a lint tool`);
+    expect(out).not.toContain("parked question");
+  });
+
+  test("a project without threads/ is neither flagged nor required to have it", async () => {
+    expect((await run(["status"])).outLines.join("\n")).not.toContain("thread");
+    expect((await run(["doctor"])).outLines.join("\n")).not.toContain("threads/");
+  });
+
+  test("sync backs up malformed records and never stages temp files or the lock", async () => {
+    await created("Kept");
+    await writeFile(file("badbad"), "malformed but backed up\n");
+    await writeFile(path.join(agents, "threads", ".tmp-zzzzzz-9-feedbeef"), "abandoned");
+    const lock = path.join((await git(["rev-parse", "--absolute-git-dir"], agents)).stdout, "marrow-threads.lock");
+    await writeFile(lock, "{}");
+    const r = await run(["sync", "proj", "-m", "threads"]);
+    expect(r.code).toBe(0);
+    const tracked = (await git(["ls-tree", "-r", "--name-only", "HEAD"], agents)).stdout.split("\n");
+    expect(tracked).toContain("threads/badbad.md");
+    expect(tracked).toContain(".gitignore");
+    expect(tracked.filter((n) => n.includes(".tmp-") || n.includes("lock"))).toEqual([]);
+    expect((await git(["status", "--porcelain"], agents)).stdout).toBe("");
+  });
+
+  test("an empty ref value is an unknown thread, not an omitted option", async () => {
+    const a = await created("A");
+    const before = (await jsonOf("list", "--all")).length;
+    for (const args of [
+      ["create", "T", "--parent", ""], ["create", "T", "--blocked-by", ""],
+      ["set", a, "--parent", ""], ["set", a, "--add-blocker", ""],
+      ["close", a, "--kind", "completed", "--reason", "r", "--duplicate-of", ""],
+      ["list", "--parent", ""],
+    ]) {
+      const r = await thread(...args);
+      expect({ args, code: r.code }).toEqual({ args, code: 1 });
+      expect(r.errLines.join("\n")).toContain("unknown thread");
+    }
+    expect((await jsonOf("list", "--all")).length).toBe(before);
+    expect((await jsonOf("show", a)).record).toMatchObject({ parent: null, blocked_by: [], status: "open" });
+  });
+});
