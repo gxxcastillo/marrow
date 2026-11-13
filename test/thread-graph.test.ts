@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ancestorsOf, graphProblems, isReady, resolveRef, type Records } from "../src/thread-graph";
+import { ancestorsOf, byPriority, graphProblems, isReady, resolveRef, type Records } from "../src/thread-graph";
 import { applyClose, applyCreate, applySet, type OpResult } from "../src/thread-ops";
 import { recordFromObject, type ThreadRecord } from "../src/thread-record";
 
@@ -92,6 +92,19 @@ describe("derived views", () => {
     expect(resolveRef(`proj#${ids.a}`, records, ["proj"])).toEqual({ id: ids.a });
     expect(resolveRef(`other#${ids.a}`, records, ["proj"])).toHaveProperty("error");
     expect(resolveRef("nope00", records, ["proj"])).toHaveProperty("error");
+  });
+});
+
+describe("ordering", () => {
+  test("priority first, then oldest created_at as an instant, then id", () => {
+    const records = world(
+      rec("aaaaaa", { priority: 3 }),
+      rec("bbbbbb", { created_at: "2026-11-09T23:00:00-08:00" }), // 07:00Z on the 10th, later than the 9th below
+      rec("cccccc", { created_at: "2026-11-09T22:00:00Z" }),
+      rec("dddddd", { created_at: "2026-11-09T22:00:00Z" }),
+      rec("eeeeee", { priority: 0, created_at: "2026-11-11T00:00:00Z" }),
+    );
+    expect([...records.values()].sort(byPriority).map((l) => l.record.id)).toEqual(["eeeeee", "cccccc", "dddddd", "bbbbbb", "aaaaaa"]);
   });
 });
 

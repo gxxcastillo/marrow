@@ -768,7 +768,7 @@ text form labels it `(pass as --expect to set/close)`.
 
 **`list`** prints one line per thread: `<id>  P<priority>  <status>  <title>`, followed
 by `  [blocked]` and/or `  [user]` when the thread has an unfinished blocker or a
-`user_blocker`, then `  (<alias>, ...)` when it has aliases. Results sort by priority, then id. By default `closed` threads are
+`user_blocker`, then `  (<alias>, ...)` when it has aliases. Results sort by priority, then `created_at` (oldest first), then id. By default `closed` threads are
 omitted and `--all` includes them. Filters combine with AND: `--ready` (open,
 unblocked, and with no unfinished child), `--state <open|active|deferred|closed>`, `--blocked-on-user` (has a
 `user_blocker`), and `--parent <ref>` (direct children). `--state closed` includes closed

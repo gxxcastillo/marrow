@@ -110,8 +110,11 @@ function findCycle(ids: string[], next: (id: string) => string[]): string[] | nu
 export const childrenOf = (id: string, records: Records): Loaded[] =>
   [...records.values()].filter((l) => l.record.parent === id).sort(byPriority);
 
+// Priority, then oldest first (created_at compared as an instant, since offsets differ), then id.
 export function byPriority(a: Loaded, b: Loaded): number {
-  return a.record.priority - b.record.priority || (a.record.id < b.record.id ? -1 : 1);
+  return a.record.priority - b.record.priority
+    || Date.parse(a.record.created_at) - Date.parse(b.record.created_at)
+    || (a.record.id < b.record.id ? -1 : 1);
 }
 
 export function unfinishedBlockers(r: ThreadRecord, records: Records): string[] {
