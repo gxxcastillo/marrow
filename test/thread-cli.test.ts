@@ -328,4 +328,23 @@ describe("status, doctor, and sync", () => {
     expect((await jsonOf("list", "--all")).length).toBe(before);
     expect((await jsonOf("show", a)).record).toMatchObject({ parent: null, blocked_by: [], status: "open" });
   });
+
+  test("create builds a dated id with a phrase, and refs resolve by prefix", async () => {
+    const id = await created("Fix the stale writer lock message today", "--priority", "1");
+    expect(id).toMatch(/^[a-hjkmnp-tv-z]{2}\d{3}-fix-stale-writer-lock$/);
+    expect((await jsonOf("show", id.slice(0, 5))).record.id).toBe(id);
+    expect((await jsonOf("show", "fix-stale-w")).record.id).toBe(id);
+    expect((await thread("show", "fix")).code).toBe(0);
+    expect(file(id)).toContain(`${id}.md`);
+    const other = await created("Fix stale reads");
+    expect(other.slice(0, 4)).toBe(id.slice(0, 4)); // same day
+    expect(other[4]).not.toBe(id[4]); // an unused digit is preferred
+    const ambiguous = await thread("show", "fix-stale");
+    expect(ambiguous.code).toBe(1);
+    expect(ambiguous.errLines.join("\n")).toContain("ambiguous ref fix-stale");
+  });
+
+  test("a title with no usable words gets a six-character id", async () => {
+    expect(await created("The of a")).toMatch(/^[0-9a-hjkmnp-tv-z]{6}$/);
+  });
 });

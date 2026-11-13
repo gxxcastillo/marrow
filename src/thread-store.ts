@@ -6,7 +6,8 @@ import path from "node:path";
 import { git } from "./git";
 import { graphProblems, loadThreads, sha256Hex, TEMP_PREFIX, THREADS_DIR, type Records } from "./thread-graph";
 import { applyCreate, type CreateInput, type OpResult } from "./thread-ops";
-import { newId, serializeThread, localTimestamp, type ThreadRecord } from "./thread-record";
+import { candidateIds } from "./thread-id";
+import { serializeThread, localTimestamp, type ThreadRecord } from "./thread-record";
 
 export type WriteResult =
   | { ok: true; id: string; warnings: string[] }
@@ -106,8 +107,8 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
   return withMutation(env, async (records) => {
     await mkdir(path.join(env.agentsPath, THREADS_DIR), { recursive: true });
     const unlinkTemp = env.hooks?.unlink ?? unlink;
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const id = (env.hooks?.newId ?? newId)();
+    const candidates = env.hooks?.newId ? Array.from({ length: 10 }, env.hooks.newId) : candidateIds(input.title, records.keys());
+    for (const id of candidates) {
       if (records.has(id) || [...records.values()].some((l) => l.record.aliases.includes(id))) continue;
       const op = applyCreate(id, input);
       if (!op.ok) return failed(op.refusal.code, op.refusal.message);
@@ -134,7 +135,7 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
       }
       return { ok: true, id, warnings };
     }
-    return failed(1, "thread: could not find an unused id after 10 attempts");
+    return failed(1, "thread: could not find an unused id for this title; use a different title");
   });
 }
 

@@ -27,7 +27,8 @@ export interface ThreadRecord {
   extra: Record<string, unknown>; // unknown top-level keys, preserved on rewrite
 }
 
-export const ID_RE = /^[0-9a-hjkmnp-tv-z]{6}$/;
+// Six random Crockford characters, or `<LL><NN><R>-<phrase>` (src/thread-id.ts), at most 48 characters.
+export const ID_RE = /^(?=.{6,48}$)(?:[0-9a-hjkmnp-tv-z]{6}|[a-hjkmnp-tv-z]{2}[0-9]{3}(?:-[a-z0-9]+)+)$/;
 export const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 // RFC 3339 to the second, with `Z` or a numeric offset. New records carry the
@@ -132,7 +133,7 @@ function parseVerification(value: unknown): Verification {
 // Validates one record's own fields. Cross-record rules live in thread-graph.ts.
 export function recordFromObject(obj: Record<string, unknown>): ThreadRecord {
   if (obj.schema !== 1) fail(`unsupported schema ${JSON.stringify(obj.schema)}; this marrow reads schema 1`);
-  if (typeof obj.id !== "string" || !ID_RE.test(obj.id)) fail("id must be six Crockford base32 characters");
+  if (typeof obj.id !== "string" || !ID_RE.test(obj.id)) fail("id must be a thread id (CONVENTION.md -> Threads)");
   const status = obj.status ?? "open";
   if (!STATUSES.includes(status as Status)) fail(`status must be one of ${STATUSES.join(", ")}`);
   const priority = obj.priority ?? 2;

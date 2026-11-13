@@ -123,6 +123,7 @@ marrow/
 │   ├── remote.ts            # origin configuration and safety checks
 │   ├── target-resolution.ts # shared target resolution for sync/refresh
 │   ├── thread-json.ts       # strict JSON parsing (duplicate-key rejection)
+│   ├── thread-id.ts         # dated thread ids: day prefix, phrase, candidates
 │   ├── thread-record.ts     # thread metadata block: fields, parse, serialize
 │   ├── thread-graph.ts      # loading threads/, graph validation, derived views
 │   ├── thread-ops.ts        # create/set/close as pure record transforms

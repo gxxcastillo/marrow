@@ -35,7 +35,7 @@ export async function loadThreads(agentsPath: string): Promise<{ records: Record
     const id = name.slice(0, -3);
     const file = `${THREADS_DIR}/${name}`;
     if (!ID_RE.test(id)) {
-      problems.push({ file, message: "file name is not a six-character thread id" });
+      problems.push({ file, message: "file name is not a thread id" });
       continue;
     }
     let bytes: Uint8Array;
@@ -147,7 +147,10 @@ export function ancestorsOf(id: string, records: Records): ThreadRecord[] {
   return chain;
 }
 
-// Accepts `<id>`, `<alias>`, or `<project>#<id|alias>` where project is one of `projectNames`.
+const MIN_PREFIX = 3;
+
+// Accepts `<id>`, `<alias>`, a unique id prefix, a unique prefix of an id's phrase, or any of
+// those as `<project>#<ref>` where project is one of `projectNames`. Order: id, alias, prefixes.
 export function resolveRef(ref: string, records: Records, projectNames: string[]): { id: string } | { error: string } {
   let name = ref;
   const hash = ref.lastIndexOf("#");
@@ -157,6 +160,14 @@ export function resolveRef(ref: string, records: Records, projectNames: string[]
   }
   if (records.has(name)) return { id: name };
   for (const l of records.values()) if (l.record.aliases.includes(name)) return { id: l.record.id };
+  if (name.length >= MIN_PREFIX) {
+    const ids = [...records.keys()].sort();
+    const phraseOf = (id: string): string => id.slice(id.indexOf("-") + 1);
+    for (const hits of [ids.filter((id) => id.startsWith(name)), ids.filter((id) => id.includes("-") && phraseOf(id).startsWith(name))]) {
+      if (hits.length === 1) return { id: hits[0] };
+      if (hits.length > 1) return { error: `ambiguous ref ${ref}: matches ${hits.join(", ")}` };
+    }
+  }
   return { error: `unknown thread: ${ref}` };
 }
 

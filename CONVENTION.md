@@ -152,10 +152,30 @@ can record an accepted limitation. A constraint future contributors must honor s
 needs canonizing in a shared source (rule 4 above). Closing a thread does not replace a
 spec or an ADR.
 
-**File.** `threads/<id>.md`. The path never contains the title and never changes. The
-`<id>` is six random lowercase Crockford base32 characters (`0-9` and `a-z` without `i`,
-`l`, `o`, `u`) and is stable for the life of the thread. A thread is displayed as
-`<project>#<id>`. Relationships stay inside one project.
+**File.** `threads/<id>.md`. The `<id>` and the path are fixed at creation and never
+change, including when the title is edited. A thread is displayed as `<project>#<id>`.
+Relationships stay inside one project.
+
+An id is `<LL><NN><R>-<phrase>`, for example `eg473-fleet-compaction`:
+
+- `LL` and `NN` give the creation day (the author's local day) as a day count within the
+  century. Day 0 is 2001-01-01. `LL` is the count divided by 100, written as two letters of
+  the 22 Crockford letters (`a b c d e f g h j k m n p q r s t v w x y z`, index 0 to 21,
+  first letter times 22 plus second). `NN` is the count modulo 100 as two digits. The
+  count restarts at `aa00` on 2101-01-01. 2026-11-13 is day 9,447, which is `eg47`.
+- `R` is a random digit. A new id uses a digit no other thread created that day already
+  uses, until all ten are in use.
+- The phrase is the first four words of the title, at most 32 characters: lowercase ASCII
+  letters and digits joined by hyphens, with accents removed, a possessive `'s` dropped,
+  and the words `a an the of to for in on and or with as` skipped. It is fixed at creation
+  and may no longer match the title.
+- A title with no usable words gets six random Crockford characters (`0-9` and `a-z`
+  without `i`, `l`, `o`, `u`) and no phrase. The six-character form is also the form of
+  ids created before the dated form.
+
+Ids sort in creation-day order within a century. Within one day they sort by `R`, so
+`created_at` decides the order of threads created the same day. Ids are at most 48
+characters. Nothing checks an id's date against `created_at`.
 
 The file begins at byte zero with one fenced JSON metadata block, then a blank line, then
 the Markdown body:
@@ -191,7 +211,7 @@ type, or has an `id` that differs from its file name.
 | Field          | Type and rule                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `schema`       | integer `1`                                                                                                        |
-| `id`           | the file name without `.md`                                                                                        |
+| `id`           | the file name without `.md`: six Crockford characters, or `<LL><NN><R>-<phrase>` as described under File          |
 | `title`        | required one-line string, at most 200 characters                                                                   |
 | `status`       | `open`, `active`, `deferred`, or `closed`; default `open`                                                          |
 | `priority`     | integer 0 to 4, lower first; default `2`                                                                           |

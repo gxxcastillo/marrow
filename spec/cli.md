@@ -748,15 +748,19 @@ that contains the current directory, or whose parent project directory contains 
 neither resolves to exactly one worktree, the command exits `1` naming the problem. It
 never falls back to another project, and a missing worktree directory is an error.
 
-**Refs.** `<ref>` is a thread `id` or an alias, optionally written `<project>#<id>` (the
-project part must match the selected project). Aliases resolve after ids. An unknown ref
-exits `1`.
+**Refs.** `<ref>` is a thread `id`, an alias, or a prefix, optionally written
+`<project>#<ref>` (the project part must match the selected project). A ref resolves in
+this order: an exact id, an exact alias, an id that starts with the ref, then an id whose
+phrase (the part after the first `-`) starts with the ref. The two prefix forms need at
+least three characters. A prefix that matches several threads exits `1` and lists them.
+An unknown ref exits `1`.
 
 **`create`** writes a new record with `status: open`, the given `--priority`
 (default `2`), and `created_at` set to the current local time with its UTC offset. `<title>` is one line of at
 most 200 characters. `--parent`, `--blocked-by`, and `--alias` set the matching fields;
 the last two repeat. The body is a single `Context` heading. It prints
-`created <project>#<id>` to stdout. A new record that would create a cycle, an unknown or
+`created <project>#<id>` to stdout. The id is built as `../CONVENTION.md` → Threads
+describes. A new record that would create a cycle, an unknown or
 self reference, or an alias conflict is refused.
 
 **`show`** prints the record's metadata, its body, the ancestor chain from the root,
@@ -833,8 +837,9 @@ editor.
 4. Apply the change to the in-memory graph and validate it again. A refusal exits `1`.
 5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it.
    - `create` then publishes with `link(temp, final)`, which fails if `<final>` exists.
-     On collision it retries with a new random `<id>`. It never renames over an existing
-     record.
+     On collision it tries the next candidate id: the other digits for the day, then a
+     longer phrase (five, then six words, at most 40 characters). If none is free it exits
+     `1`. It never renames over an existing record.
    - `set` and `close` compare the target's current hash with the one read in step 3
      (and `--expect` if given), then rename the temp file over the target. A mismatch
      removes the temp file and exits `3`.

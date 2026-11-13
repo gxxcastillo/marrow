@@ -108,6 +108,30 @@ describe("ordering", () => {
   });
 });
 
+describe("prefix refs", () => {
+  const names = ["proj"];
+  const records = world(rec("eg473-fleet-compaction", { aliases: ["fleet"] }), rec("eg474-fleet-audit"), rec("ab120-sync-auto"), rec("k3v9qz"));
+
+  test("resolve a unique id prefix, a unique phrase prefix, or the qualified form", () => {
+    expect(resolveRef("eg473", records, names)).toEqual({ id: "eg473-fleet-compaction" });
+    expect(resolveRef("proj#ab1", records, names)).toEqual({ id: "ab120-sync-auto" });
+    expect(resolveRef("sync", records, names)).toEqual({ id: "ab120-sync-auto" });
+    expect(resolveRef("k3v", records, names)).toEqual({ id: "k3v9qz" });
+  });
+
+  test("exact ids and aliases win over prefixes", () => {
+    expect(resolveRef("fleet", records, names)).toEqual({ id: "eg473-fleet-compaction" });
+    expect(resolveRef("k3v9qz", records, names)).toEqual({ id: "k3v9qz" });
+  });
+
+  test("an ambiguous prefix lists the matches; short or unmatched refs are unknown", () => {
+    expect(resolveRef("eg4", records, names)).toEqual({ error: "ambiguous ref eg4: matches eg473-fleet-compaction, eg474-fleet-audit" });
+    expect(resolveRef("fle", records, names)).toEqual({ error: "ambiguous ref fle: matches eg473-fleet-compaction, eg474-fleet-audit" });
+    expect(resolveRef("eg", records, names)).toEqual({ error: "unknown thread: eg" });
+    expect(resolveRef("zzz", records, names)).toEqual({ error: "unknown thread: zzz" });
+  });
+});
+
 describe("lifecycle operations", () => {
   const target = (r: ThreadRecord) => ({ record: r, body: "body\n", hash: "h" });
 
