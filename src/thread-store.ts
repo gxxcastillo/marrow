@@ -107,7 +107,7 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
   return withMutation(env, async (records) => {
     await mkdir(path.join(env.agentsPath, THREADS_DIR), { recursive: true });
     const unlinkTemp = env.hooks?.unlink ?? unlink;
-    const candidates = env.hooks?.newId ? Array.from({ length: 10 }, env.hooks.newId) : candidateIds(input.title, records.keys());
+    const candidates = env.hooks?.newId ? Array.from({ length: 10 }, env.hooks.newId) : candidateIds(input.title, records.keys(), new Date(), input.slug);
     for (const id of candidates) {
       if (records.has(id) || [...records.values()].some((l) => l.record.aliases.includes(id))) continue;
       const op = applyCreate(id, input);

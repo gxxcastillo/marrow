@@ -43,16 +43,26 @@ function phrase(words: string[], limit: { words: number; chars: number }): strin
 const shuffled = <T>(list: T[]): T[] =>
   list.map((v) => [crypto.getRandomValues(new Uint32Array(1))[0], v] as const).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
 
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+){0,3}$/;
+
+// `--slug` names the phrase directly. Returns an error message, or null when the slug is usable.
+export function checkSlug(slug: string): string | null {
+  return SLUG_RE.test(slug) && slug.length <= BASE.chars
+    ? null
+    : `--slug must be one to four lowercase words joined by hyphens, at most ${BASE.chars} characters`;
+}
+
 // Ids to try, in order. Digits no thread has used for this day come first, so the prefix
 // identifies one thread until ten are created in a day; then every digit is tried. If the
-// phrase is taken for all ten, longer phrases follow.
-export function candidateIds(title: string, existing: Iterable<string>, date = new Date()): string[] {
-  const words = titleWords(title);
+// phrase is taken for all ten, longer phrases follow. A given slug is the phrase and has no
+// longer forms.
+export function candidateIds(title: string, existing: Iterable<string>, date = new Date(), slug?: string): string[] {
+  const words = slug === undefined ? titleWords(title) : [slug];
   if (words.length === 0) return Array.from({ length: 10 }, newId);
   const day = dayPrefix(date);
   const used = new Set<string>();
   for (const id of existing) if (id.startsWith(day) && /^\d-/.test(id.slice(day.length))) used.add(id[day.length]);
   const digits = [...shuffled("0123456789".split("").filter((d) => !used.has(d))), ...shuffled([...used])];
-  const phrases = [...new Set([BASE, ...LONGER].map((l) => phrase(words, l)))];
+  const phrases = slug !== undefined ? [slug] : [...new Set([BASE, ...LONGER].map((l) => phrase(words, l)))];
   return phrases.flatMap((p) => digits.map((d) => `${day}${d}-${p}`));
 }

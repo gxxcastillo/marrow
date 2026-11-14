@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { candidateIds, dayPrefix, titleWords } from "../src/thread-id";
+import { candidateIds, checkSlug, dayPrefix, titleWords } from "../src/thread-id";
 import { ID_RE } from "../src/thread-record";
 
 const day = (y: number, m: number, d: number) => dayPrefix(new Date(y, m - 1, d, 12));
@@ -72,8 +72,22 @@ describe("candidate ids", () => {
     expect(new Set(ids.slice(0, 10).map((id) => id[4])).size).toBe(10);
   });
 
+  test("a slug is the phrase, whatever the title says", () => {
+    const ids = candidateIds("Resolve open code-review findings from the thread build", [], date, "review-findings");
+    expect(ids.length).toBe(10);
+    for (const id of ids) expect(id).toMatch(/^eg47\d-review-findings$/);
+    expect(candidateIds("The of a", [], date, "cleanup")[0]).toMatch(/^eg47\d-cleanup$/);
+  });
+
   test("a title with no usable words falls back to six random characters", () => {
     for (const id of candidateIds("The of a", [], date)) expect(id).toMatch(/^[0-9a-hjkmnp-tv-z]{6}$/);
+  });
+});
+
+describe("slug validation", () => {
+  test("accepts one to four lowercase words within 32 characters", () => {
+    for (const ok of ["review", "review-findings", "a-b-c-d", "x".repeat(32), "2026-plan"]) expect(checkSlug(ok)).toBeNull();
+    for (const bad of ["", "Review", "review findings", "a-b-c-d-e", "x".repeat(33), "-a", "a-", "a--b", "a_b", "é"]) expect(checkSlug(bad)).not.toBeNull();
   });
 });
 

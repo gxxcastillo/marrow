@@ -2,18 +2,15 @@
 
 import { invocation, type Context, type Group, type OptionDef, type Parsed } from "../cli-core";
 import { git } from "../git";
-import {
-  byPriority, graphProblems, isReady, loadThreads, resolveRef, type Problem, type Records,
-} from "../thread-graph";
+import { byPriority, isReady, resolveRef } from "../thread-graph";
+import { checkSlug } from "../thread-id";
 import { applyClose, applySet, type SetChange } from "../thread-ops";
-import { resolveThreadProject, type ThreadProject } from "../thread-project";
 import { KINDS, STATUSES, type Kind, type Status, type Verification } from "../thread-record";
-import { createThread, updateThread, type WriteResult } from "../thread-store";
+import { createThread, updateThread } from "../thread-store";
 import { listJson, listLine, showJson, showText } from "../thread-view";
-
-type Values = Parsed["values"];
-const str = (v: Values, key: string): string | undefined => v[key] as string | undefined;
-const many = (v: Values, key: string): string[] => (v[key] as string[] | undefined) ?? [];
+import {
+  checkExpect, finish, incomplete, many, one, open, priorityOf, resolveAll, resolveNamed, str,
+} from "./thread-support";
 
 const PROJECT: OptionDef = { type: "string", desc: "project name (default: the project containing the current directory)" };
 const EXPECT: OptionDef = { type: "string", desc: "refuse (exit 3) unless the record's version from `show` still matches" };
@@ -25,70 +22,17 @@ function usageError(verb: string, message: string): number {
   return 2;
 }
 
-interface Opened { p: ThreadProject; records: Records; problems: Problem[] }
-
-async function open(v: Values, ctx: Context): Promise<Opened | number> {
-  const p = await resolveThreadProject(ctx.marrowHome, str(v, "project"), ctx.cwd);
-  if (typeof p === "string") {
-    console.error(p);
-    return 1;
-  }
-  const { records, problems } = await loadThreads(p.agentsPath);
-  return { p, records, problems: [...problems, ...graphProblems(records)] };
-}
-
-// Reads that skipped or doubted a record say so and exit 1 (spec/cli.md -> Incomplete reads).
-function incomplete(problems: Problem[]): number {
-  for (const p of problems) console.error(`${p.file}: ${p.message}`);
-  console.error(`thread: incomplete — ${new Set(problems.map((p) => p.file)).size} invalid records`);
-  return 1;
-}
-
-function resolveAll(refs: string[], o: Opened): string[] | string {
-  const ids: string[] = [];
-  for (const ref of refs) {
-    const r = resolveRef(ref, o.records, o.p.names);
-    if ("error" in r) return `thread: ${r.error}`;
-    ids.push(r.id);
-  }
-  return ids;
-}
-
-// Resolves refs by field name, so handlers never recover meaning from list positions.
-// A supplied empty string is a ref like any other and fails as an unknown thread.
-function resolveNamed<K extends string>(refs: Record<K, string[]>, o: Opened): Record<K, string[]> | string {
-  const out = {} as Record<K, string[]>;
-  for (const key of Object.keys(refs) as K[]) {
-    const ids = resolveAll(refs[key], o);
-    if (typeof ids === "string") return ids;
-    out[key] = ids;
-  }
-  return out;
-}
-
-const one = (s: string | undefined): string[] => (s === undefined ? [] : [s]);
-
-function finish(result: WriteResult, success: string): number {
-  if (!result.ok) {
-    for (const m of result.messages) console.error(m);
-    return result.code;
-  }
-  for (const w of result.warnings) console.error(w);
-  console.log(success);
-  return 0;
-}
-
-const priorityOf = (s: string | undefined): number | undefined | null => (s === undefined ? undefined : /^[0-4]$/.test(s) ? Number(s) : null);
-const checkExpect = (s: string | undefined): boolean => s === undefined || /^[0-9a-f]{64}$/.test(s);
-
 async function create({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
   const priority = priorityOf(str(v, "priority"));
   if (priority === null) return usageError("create", "--priority must be an integer from 0 to 4");
+  const slug = str(v, "slug");
+  const slugError = slug === undefined ? null : checkSlug(slug);
+  if (slugError) return usageError("create", slugError);
   const o = await open(v, ctx);
   if (typeof o === "number") return o;
   const refs = resolveNamed({ parent: one(str(v, "parent")), blockedBy: many(v, "blocked-by") }, o);
   if (typeof refs === "string") return (console.error(refs), 1);
-  const result = await createThread({ agentsPath: o.p.agentsPath }, { title: positionals[0], priority, parent: refs.parent[0], blockedBy: refs.blockedBy, aliases: many(v, "alias") });
+  const result = await createThread({ agentsPath: o.p.agentsPath }, { title: positionals[0], slug, priority, parent: refs.parent[0], blockedBy: refs.blockedBy, aliases: many(v, "alias") });
   return finish(result, result.ok ? `created ${o.p.key}#${result.id}` : "");
 }
 
@@ -186,10 +130,11 @@ export const group: Group = {
   help: "Records live in the project's threads/ directory. Format and rules: marrow convention. `marrow thread <verb> --help` prints a verb's options.",
   subcommands: {
     create: {
-      args: "<title> [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--alias <alias>]... [--project <project>]",
+      args: "<title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--alias <alias>]... [--project <project>]",
       summary: "create a thread",
       minArgs: 1, maxArgs: 1,
       options: {
+        slug: opt("words for the id after its date prefix (default: the first words of the title)"),
         parent: opt("parent thread"), priority: opt("0 (first) to 4; default 2"),
         "blocked-by": opt("thread that blocks this one (repeatable)", { multiple: true }),
         alias: opt("alias for the thread (repeatable)", { multiple: true }), project: PROJECT,

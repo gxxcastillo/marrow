@@ -168,7 +168,9 @@ An id is `<LL><NN><R>-<phrase>`, for example `eg473-fleet-compaction`:
 - The phrase is the first four words of the title, at most 32 characters: lowercase ASCII
   letters and digits joined by hyphens, with accents removed, a possessive `'s` dropped,
   and the words `a an the of to for in on and or with as` skipped. It is fixed at creation
-  and may no longer match the title.
+  and may no longer match the title. `marrow thread create --slug <words>` sets the phrase
+  directly: one to four lowercase words joined by hyphens, at most 32 characters, used as
+  written.
 - A title with no usable words gets six random Crockford characters (`0-9` and `a-z`
   without `i`, `l`, `o`, `u`) and no phrase. The six-character form is also the form of
   ids created before the dated form.

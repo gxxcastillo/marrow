@@ -344,6 +344,18 @@ describe("status, doctor, and sync", () => {
     expect(ambiguous.errLines.join("\n")).toContain("ambiguous ref fix-stale");
   });
 
+  test("create --slug sets the phrase and rejects a bad slug without writing", async () => {
+    const id = await created("Resolve open code-review findings from the thread build", "--slug", "review-findings");
+    expect(id).toMatch(/^[a-hjkmnp-tv-z]{2}\d{3}-review-findings$/);
+    expect((await jsonOf("show", "review-f")).record.title).toBe("Resolve open code-review findings from the thread build");
+    for (const bad of ["Review Findings", "a-b-c-d-e", ""]) {
+      const r = await thread("create", "Other", "--slug", bad);
+      expect({ bad, code: r.code }).toEqual({ bad, code: 2 });
+      expect(r.errLines.join("\n")).toContain("--slug must be one to four lowercase words");
+    }
+    expect((await jsonOf("list", "--all")).length).toBe(1);
+  });
+
   test("a title with no usable words gets a six-character id", async () => {
     expect(await created("The of a")).toMatch(/^[0-9a-hjkmnp-tv-z]{6}$/);
   });

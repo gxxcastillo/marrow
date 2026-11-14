@@ -728,7 +728,7 @@ also results if `rg` isn't on `PATH`; `2` also results from `marrow`'s own dispa
 ## `thread`
 
 ```
-marrow thread create <title> [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--alias <alias>]... [--project <project>]
+marrow thread create <title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--alias <alias>]... [--project <project>]
 marrow thread show <ref> [--json] [--project <project>]
 marrow thread list [--ready] [--state <state>] [--blocked-on-user] [--parent <ref>] [--all] [--json] [--project <project>]
 marrow thread set <ref> [field options] [--expect <sha256>] [--project <project>]
@@ -760,7 +760,9 @@ An unknown ref exits `1`.
 most 200 characters. `--parent`, `--blocked-by`, and `--alias` set the matching fields;
 the last two repeat. The body is a single `Context` heading. It prints
 `created <project>#<id>` to stdout. The id is built as `../CONVENTION.md` → Threads
-describes. A new record that would create a cycle, an unknown or
+describes. `--slug <words>` sets the id's phrase instead of taking it from the title; a
+value that is not one to four lowercase words joined by hyphens, at most 32 characters, is
+a usage error (`2`). A new record that would create a cycle, an unknown or
 self reference, or an alias conflict is refused.
 
 **`show`** prints the record's metadata, its body, the ancestor chain from the root,
@@ -838,8 +840,8 @@ editor.
 5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it.
    - `create` then publishes with `link(temp, final)`, which fails if `<final>` exists.
      On collision it tries the next candidate id: the other digits for the day, then a
-     longer phrase (five, then six words, at most 40 characters). If none is free it exits
-     `1`. It never renames over an existing record.
+     longer phrase (five, then six title words, at most 40 characters; a `--slug` has no
+     longer form). If none is free it exits `1`. It never renames over an existing record.
    - `set` and `close` compare the target's current hash with the one read in step 3
      (and `--expect` if given), then rename the temp file over the target. A mismatch
      removes the temp file and exits `3`.

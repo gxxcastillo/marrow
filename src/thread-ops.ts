@@ -15,7 +15,7 @@ function build(obj: Record<string, unknown>, body: string): OpResult {
   return result.ok ? { ok: true, record: result.record, body } : refuse(result.error);
 }
 
-export interface CreateInput { title: string; priority?: number; parent?: string; blockedBy?: string[]; aliases?: string[] }
+export interface CreateInput { title: string; slug?: string; priority?: number; parent?: string; blockedBy?: string[]; aliases?: string[] }
 
 export function applyCreate(id: string, input: CreateInput): OpResult {
   return build({
