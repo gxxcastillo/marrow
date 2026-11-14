@@ -117,14 +117,17 @@ export async function checkProjectWorktrees(
     }
 
     // Threads are optional: a project with no threads/ directory passes. Only record
-    // structure and leftover reserved temp files are checked (`cli.md` → `thread`).
+    // structure, references to renamed threads, and leftover reserved temp files are checked (`cli.md` → `thread`).
     const threads = await threadHealth(wt.path);
     const found = [
       threads.invalid.length > 0 ? `${countLabel(threads.invalid.length, "invalid thread record")} (${threads.invalid.join(", ")})` : "",
       threads.temps.length > 0 ? `${countLabel(threads.temps.length, "leftover temp file")} (${threads.temps.join(", ")})` : "",
     ].filter(Boolean);
     if (found.length > 0) warn(`${wt.branch}: threads/ has ${found.join(" and ")}; edit or delete them by hand`);
-    else healthyThreads++;
+    if (threads.stale.length > 0) {
+      warn(`${wt.branch}: threads/ has ${countLabel(threads.stale.length, "record")} naming a renamed thread by its old phrase (${threads.stale.join(", ")}); run \`marrow thread tidy\``);
+    }
+    if (found.length === 0 && threads.stale.length === 0) healthyThreads++;
   }
   if (ignoredParents === presentWorktrees.length && presentWorktrees.length > 0) {
     ok(`.agents ignored for ${countLabel(presentWorktrees.length, "project parent")}`);

@@ -1,25 +1,27 @@
 // Thread id generation. Format and rules: CONVENTION.md -> Threads -> File.
 //
-//   <LL><NN><R>-<phrase>   e.g. eg473-fleet-compaction
+//   <LL><N><RR>-<phrase>   e.g. kt237-fleet-compaction
 //
-// LL and NN spell the creation day as a day count within the century (LL = count / 100 in the
-// 22 Crockford letters, NN = count mod 100). R is a random digit. The phrase is the first words
-// of the title, fixed at creation; `--slug` sets it directly.
+// LL and N spell the creation day as a day count within a ten-year cycle (LL = count / 10 in the
+// 22 Crockford letters, N = count mod 10). RR is two random digits. The five-character prefix is
+// the thread's identity and is unique in a project. The phrase is the first words of the title;
+// it can be renamed later. `--slug` sets it directly.
 
 const LETTERS = "abcdefghjkmnpqrstvwxyz";
-const CENTURY_START_YEAR = 2001; // day 0 is 2001-01-01; the count restarts on 2101-01-01
+const CYCLE_START_YEAR = 2001; // cycles start in 2001, 2011, 2021, ...; day 0 is January 1 of the start year
+const CYCLE_YEARS = 10;
 const DAY_MS = 86_400_000;
 const FILLER = new Set(["a", "an", "the", "of", "to", "for", "in", "on", "and", "or", "with", "as"]);
 const BASE = { words: 4, chars: 32 };
-const LONGER = [{ words: 5, chars: 40 }, { words: 6, chars: 40 }]; // tried when the base phrase is taken
+export const CODES_PER_DAY = 100; // RR runs 00 to 99
 
 // The author's local day, so the id agrees with `created_at`.
 export function dayPrefix(date: Date): string {
   const y = date.getFullYear();
-  const start = CENTURY_START_YEAR + Math.floor((y - CENTURY_START_YEAR) / 100) * 100;
+  const start = CYCLE_START_YEAR + Math.floor((y - CYCLE_START_YEAR) / CYCLE_YEARS) * CYCLE_YEARS;
   const day = Math.round((Date.UTC(y, date.getMonth(), date.getDate()) - Date.UTC(start, 0, 1)) / DAY_MS);
-  const hi = Math.floor(day / 100);
-  return LETTERS[Math.floor(hi / 22)] + LETTERS[hi % 22] + String(day % 100).padStart(2, "0");
+  const hi = Math.floor(day / 10);
+  return LETTERS[Math.floor(hi / 22)] + LETTERS[hi % 22] + String(day % 10);
 }
 
 // Lowercase ASCII words of the title, minus filler words and possessive 's.
@@ -43,24 +45,32 @@ const shuffled = <T>(list: T[]): T[] =>
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+){0,3}$/;
 
-// `--slug` names the phrase directly. Returns an error message, or null when the slug is usable.
-export function checkSlug(slug: string): string | null {
+// `--slug` (or a rename phrase) names the phrase directly. Returns an error message, or null when it is usable.
+export function checkSlug(slug: string, label = "--slug"): string | null {
   return SLUG_RE.test(slug) && slug.length <= BASE.chars
     ? null
-    : `--slug must be one to four lowercase words joined by hyphens, at most ${BASE.chars} characters`;
+    : `${label} must be one to four lowercase words joined by hyphens, at most ${BASE.chars} characters`;
 }
 
-// Ids to try, in order. Digits no thread has used for this day come first, so the prefix
-// identifies one thread until ten are created in a day; then every digit is tried. If the
-// phrase is taken for all ten, longer phrases follow. A given slug is the phrase and has no
-// longer forms.
+// The phrase a title gives, or null when it has no usable words.
+export function phraseFor(title: string): string | null {
+  const words = titleWords(title);
+  return words.length === 0 ? null : phrase(words, BASE);
+}
+
+// Ids to try. Codes no thread has used for this day come first, in random order, so a prefix
+// normally names one thread; then the used codes, also random. The full id is the identity, so a
+// shared prefix is allowed and only an existing full id is refused. A given slug is the phrase.
 export function candidateIds(title: string, existing: Iterable<string>, date = new Date(), slug?: string): string[] {
   const words = slug === undefined ? titleWords(title) : [slug];
   if (words.length === 0) return [];
   const day = dayPrefix(date);
   const used = new Set<string>();
-  for (const id of existing) if (id.startsWith(day) && /^\d-/.test(id.slice(day.length))) used.add(id[day.length]);
-  const digits = [...shuffled("0123456789".split("").filter((d) => !used.has(d))), ...shuffled([...used])];
-  const phrases = slug !== undefined ? [slug] : [...new Set([BASE, ...LONGER].map((l) => phrase(words, l)))];
-  return phrases.flatMap((p) => digits.map((d) => `${day}${d}-${p}`));
+  for (const id of existing) {
+    const code = id.slice(day.length, day.length + 2);
+    if (id.startsWith(day) && /^\d\d$/.test(code)) used.add(code);
+  }
+  const codes = Array.from({ length: CODES_PER_DAY }, (_, n) => String(n).padStart(2, "0"));
+  const tail = slug ?? phrase(words, BASE);
+  return [...shuffled(codes.filter((c) => !used.has(c))), ...shuffled(codes.filter((c) => used.has(c)))].map((c) => `${day}${c}-${tail}`);
 }

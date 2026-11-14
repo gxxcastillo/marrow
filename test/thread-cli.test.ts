@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { main } from "../src/cli";
 import { git } from "../src/git";
@@ -121,12 +121,12 @@ describe("project selection", () => {
 });
 
 describe("create, show, list", () => {
-  test("create → list → show round trip, with aliases and project-qualified refs", async () => {
-    const a = await created("Alpha", "--priority", "1", "--alias", "alpha");
+  test("create → list → show round trip, with project-qualified refs", async () => {
+    const a = await created("Alpha", "--priority", "1");
     const z = await created("Zed", "--priority", "3");
-    const b = await created("Beta", "--parent", "alpha", "--blocked-by", z);
+    const b = await created("Beta", "--parent", a.slice(0, 5), "--blocked-by", z);
     const list = await thread("list");
-    expect(lines(list)).toEqual([`${a}  P1  open  Alpha  (alpha)`, `${b}  P2  open  Beta  [blocked]`, `${z}  P3  open  Zed`]);
+    expect(lines(list)).toEqual([`${a}  P1  open  Alpha`, `${b}  P2  open  Beta  [blocked]`, `${z}  P3  open  Zed`]);
 
     const shown = await jsonOf("show", `proj#${b}`);
     expect(shown.record).toMatchObject({ id: b, parent: a, blocked_by: [z] });
@@ -135,10 +135,9 @@ describe("create, show, list", () => {
     expect(shown.blocked).toBe(true);
     expect(shown.version).toBe((await loadThreads(agents)).records.get(b)!.hash);
 
-    const text = await thread("show", "alpha");
+    const text = await thread("show", a);
     expect(text.code).toBe(0);
     expect(text.outLines.join("\n")).toContain("Children:");
-    expect(text.outLines.join("\n")).toContain(`aliases: alpha`);
     expect(text.outLines.join("\n")).toMatch(/version: [0-9a-f]{64}  \(pass as --expect to set\/close\)/);
   });
 
@@ -175,15 +174,15 @@ describe("create, show, list", () => {
 });
 
 describe("set and close", () => {
-  test("set changes fields, clears nullable ones, and manages blockers and aliases", async () => {
+  test("set changes fields, clears nullable ones, and and manages blockers", async () => {
     const a = await created("A");
     const b = await created("B");
     const c = await created("C");
-    expect((await thread("set", b, "--title", "B2", "--priority", "0", "--parent", a, "--add-blocker", c, "--add-alias", "bee", "--user-blocker", "need sign-off")).outLines)
+    expect((await thread("set", b, "--title", "B2", "--priority", "0", "--parent", a, "--add-blocker", c, "--user-blocker", "need sign-off")).outLines)
       .toEqual([`updated proj#${b}`]);
-    expect((await jsonOf("show", "bee")).record).toMatchObject({ title: "B2", priority: 0, parent: a, blocked_by: [c], aliases: ["bee"], user_blocker: "need sign-off" });
-    expect((await thread("set", b, "--no-parent", "--no-user-blocker", "--remove-blocker", c, "--remove-alias", "bee")).code).toBe(0);
-    expect((await jsonOf("show", b)).record).toMatchObject({ parent: null, blocked_by: [], aliases: [], user_blocker: null });
+    expect((await jsonOf("show", b)).record).toMatchObject({ title: "B2", priority: 0, parent: a, blocked_by: [c], user_blocker: "need sign-off" });
+    expect((await thread("set", b, "--no-parent", "--no-user-blocker", "--remove-blocker", c)).code).toBe(0);
+    expect((await jsonOf("show", b)).record).toMatchObject({ parent: null, blocked_by: [], user_blocker: null });
     expect((await thread("set", b, "--remove-blocker", c)).code).toBe(1);
   });
 
@@ -249,12 +248,12 @@ describe("set and close", () => {
 describe("invalid records", () => {
   test("one bad record blocks every mutation with named guidance; reads stay usable but incomplete", async () => {
     const id = await created("Good");
-    await writeFile(file("aa099-bad-record"), "not a record\n");
+    await writeFile(file("aa990-bad-record"), "not a record\n");
 
     for (const args of [["create", "More"], ["set", id, "--title", "X"], ["close", id, "--kind", "completed", "--reason", "r"]]) {
       const r = await thread(...args);
       expect(r.code).toBe(1);
-      expect(r.errLines.join("\n")).toContain("threads/aa099-bad-record.md: ");
+      expect(r.errLines.join("\n")).toContain("threads/aa990-bad-record.md: ");
       expect(r.errLines.join("\n")).toContain("no records changed. Repair the file by hand, then retry.");
     }
     expect((await loadThreads(agents)).records.get(id)!.record.title).toBe("Good");
@@ -262,26 +261,38 @@ describe("invalid records", () => {
     const list = await thread("list");
     expect(list.code).toBe(1);
     expect(lines(list)).toEqual([`${id}  P2  open  Good`]);
-    expect(list.errLines).toEqual([expect.stringContaining("threads/aa099-bad-record.md: "), "thread: incomplete — 1 invalid records"]);
+    expect(list.errLines).toEqual([expect.stringContaining("threads/aa990-bad-record.md: "), "thread: incomplete — 1 invalid records"]);
     const show = await thread("show", id);
     expect(show.code).toBe(1);
     expect(show.outLines.join("\n")).toContain("Good");
-    expect((await thread("show", "aa099-bad-record")).code).toBe(1);
+    expect((await thread("show", "aa990-bad-record")).code).toBe(1);
   });
 });
 
 describe("status, doctor, and sync", () => {
+  test("doctor warns about references to a renamed thread until tidy runs", async () => {
+    const a = await created("Alpha", "--slug", "alpha");
+    const b = await created("Beta", "--blocked-by", a);
+    const next = `${a.slice(0, 5)}-gamma`;
+    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await rm(file(a));
+    const doctor = (await run(["doctor"])).outLines.join("\n");
+    expect(doctor).toContain(`proj: threads/ has 1 record naming a renamed thread by its old phrase (threads/${b}.md); run \`marrow thread tidy\``);
+    await thread("tidy");
+    expect((await run(["doctor"])).outLines.join("\n")).not.toContain("old phrase");
+  });
+
   test("status and doctor name invalid records and leftover temp files; clean projects pass", async () => {
     await created("Fine");
     const clean = (await run(["status"])).outLines.join("\n");
     expect(clean).not.toContain("invalid thread record");
     expect((await run(["doctor", "--verbose"])).outLines.join("\n")).toContain("thread records valid for 1 project worktree");
 
-    await writeFile(file("aa099-bad-record"), "nope\n");
+    await writeFile(file("aa990-bad-record"), "nope\n");
     await writeFile(path.join(agents, "threads", ".tmp-aaaaaa-1-abcd1234"), "partial");
     expect((await run(["status"])).outLines.join("\n")).toContain("1 invalid thread record");
     const doctor = (await run(["doctor"])).outLines.join("\n");
-    expect(doctor).toContain("proj: threads/ has 1 invalid thread record (threads/aa099-bad-record.md) and 1 leftover temp file (.tmp-aaaaaa-1-abcd1234); edit or delete them by hand");
+    expect(doctor).toContain("proj: threads/ has 1 invalid thread record (threads/aa990-bad-record.md) and 1 leftover temp file (.tmp-aaaaaa-1-abcd1234); edit or delete them by hand");
   });
 
   test("status lists user blockers on open and active threads, not deferred or closed ones", async () => {
@@ -302,14 +313,14 @@ describe("status, doctor, and sync", () => {
 
   test("sync backs up malformed records and never stages temp files or the lock", async () => {
     await created("Kept");
-    await writeFile(file("aa099-bad-record"), "malformed but backed up\n");
+    await writeFile(file("aa990-bad-record"), "malformed but backed up\n");
     await writeFile(path.join(agents, "threads", ".tmp-zzzzzz-9-feedbeef"), "abandoned");
     const lock = path.join((await git(["rev-parse", "--absolute-git-dir"], agents)).stdout, "marrow-threads.lock");
     await writeFile(lock, "{}");
     const r = await run(["sync", "proj", "-m", "threads"]);
     expect(r.code).toBe(0);
     const tracked = (await git(["ls-tree", "-r", "--name-only", "HEAD"], agents)).stdout.split("\n");
-    expect(tracked).toContain("threads/aa099-bad-record.md");
+    expect(tracked).toContain("threads/aa990-bad-record.md");
     expect(tracked).toContain(".gitignore");
     expect(tracked.filter((n) => n.includes(".tmp-") || n.includes("lock"))).toEqual([]);
     expect((await git(["status", "--porcelain"], agents)).stdout).toBe("");
@@ -340,8 +351,8 @@ describe("status, doctor, and sync", () => {
     expect((await thread("show", "fix")).code).toBe(0);
     expect(file(id)).toContain(`${id}.md`);
     const other = await created("Fix stale reads");
-    expect(other.slice(0, 4)).toBe(id.slice(0, 4)); // same day
-    expect(other[4]).not.toBe(id[4]); // an unused digit is preferred
+    expect(other.slice(0, 3)).toBe(id.slice(0, 3)); // same day
+    expect(other.slice(3, 5)).not.toBe(id.slice(3, 5)); // a prefix is never reused
     const ambiguous = await thread("show", "fix-stale");
     expect(ambiguous.code).toBe(1);
     expect(ambiguous.errLines.join("\n")).toContain("ambiguous ref fix-stale");
@@ -357,6 +368,34 @@ describe("status, doctor, and sync", () => {
       expect(r.errLines.join("\n")).toContain("--slug must be one to four lowercase words");
     }
     expect((await jsonOf("list", "--all")).length).toBe(1);
+  });
+
+  test("rename changes the phrase, keeps the prefix, and old names still resolve with a note", async () => {
+    const a = await created("Alpha work", "--slug", "alpha");
+    const b = await created("Beta", "--parent", a);
+    const prefix = a.slice(0, 5);
+    const renamed = await thread("rename", a, "different-name");
+    expect(renamed.code).toBe(0);
+    expect(renamed.outLines).toEqual([`renamed proj#${a} to proj#${prefix}-different-name (updated references in 1)`]);
+    expect((await jsonOf("show", b)).record.parent).toBe(`${prefix}-different-name`);
+
+    const old = await thread("show", a, "--json");
+    expect(old.code).toBe(0);
+    expect(old.errLines).toEqual([`thread: ${a} is now ${prefix}-different-name`]);
+    expect((await thread("rename", prefix)).outLines[0]).toContain("alpha-work"); // phrase from the title
+    expect((await thread("rename", prefix, "Bad Phrase")).code).toBe(2);
+    expect((await thread("rename", prefix, "alpha-work")).code).toBe(1); // already that phrase
+  });
+
+  test("tidy rewrites references to an old phrase", async () => {
+    const a = await created("Alpha", "--slug", "alpha");
+    const b = await created("Beta", "--blocked-by", a);
+    const next = `${a.slice(0, 5)}-beta-two`;
+    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await rm(file(a));
+    expect((await thread("tidy")).outLines).toEqual(["updated references in 1 records"]);
+    expect((await jsonOf("show", b)).record.blocked_by).toEqual([next]);
+    expect((await thread("tidy")).outLines).toEqual(["no stale references"]);
   });
 
   test("a title with no usable words needs --slug", async () => {

@@ -47,7 +47,7 @@ describe("project", () => {
       return { dir, readmePath: path.join(dir, "README.md") };
     }
 
-    test("migrates a trailing ## Persistence section to the current heading, without stacking", async () => {
+    test.each(["Persistence", "Working memory via marrow"])("migrates a trailing ## %s section to the current heading, without stacking", async (heading) => {
       const { dir, readmePath } = await readmeFixture("unfenced");
       await Bun.write(
         readmePath,
@@ -58,7 +58,7 @@ describe("project", () => {
           "",
           "- some file",
           "",
-          "## Persistence",
+          `## ${heading}`,
           "",
           "This directory is a git worktree of the private marrow vault (branch: `widget`).",
           "Old unfenced body.",
@@ -71,8 +71,8 @@ describe("project", () => {
 
       expect(content).toContain("## Start here");
       expect(content).not.toContain("Old unfenced body.");
-      expect(content).not.toContain("## Persistence\n");
-      expect((content.match(/## Working memory via marrow/g) ?? []).length).toBe(1);
+      expect(content).not.toContain(`## ${heading}\n`);
+      expect((content.match(/## Marrow/g) ?? []).length).toBe(1);
     });
 
     test("a second pass does not stack a duplicate block", async () => {
@@ -84,7 +84,7 @@ describe("project", () => {
       const twice = await readFile(readmePath, "utf8");
 
       expect(twice).toBe(once);
-      expect((twice.match(/## Working memory via marrow/g) ?? []).length).toBe(1);
+      expect((twice.match(/## Marrow/g) ?? []).length).toBe(1);
     });
 
     test("appends when no persistence section exists at all", async () => {
@@ -95,7 +95,7 @@ describe("project", () => {
       const content = await readFile(readmePath, "utf8");
 
       expect(content).toContain("some hand-written notes.");
-      expect(content).toContain("## Working memory via marrow");
+      expect(content).toContain("## Marrow");
     });
 
     test("preserves a user-authored Persistence section and appends the managed block", async () => {
@@ -111,7 +111,7 @@ describe("project", () => {
       expect(content).toStartWith("---\nmarrow-versions:");
       expect(content).toContain(original);
       expect(content).toContain("Keep this user-authored policy.");
-      expect(content).toContain("## Working memory via marrow");
+      expect(content).toContain("## Marrow");
     });
 
     test("creates required current-state.md without overwriting an existing one", async () => {

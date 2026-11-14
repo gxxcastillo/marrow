@@ -1,5 +1,5 @@
-<!-- marrow:template-version 6 -->
-## Working memory via marrow
+<!-- marrow:template-version 7 -->
+## Marrow
 
 This directory is a git worktree of the private marrow vault (branch: `{{branch}}`).
 It has its own complete git history, kept separate from the parent repo's: the

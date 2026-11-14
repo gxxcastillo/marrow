@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { git } from "../src/git";
-import { loadThreads, sha256Hex } from "../src/thread-graph";
+import { candidateIds } from "../src/thread-id";
+import { loadThreads, resolveRef, sha256Hex } from "../src/thread-graph";
 import { applyClose, applySet } from "../src/thread-ops";
+import { renameThread, tidyThreads } from "../src/thread-rename";
 import { createThread, updateThread, type StoreEnv, type WriteResult } from "../src/thread-store";
 import { addProjectWorktree, makeFixture, type Fixture } from "./fixtures";
 
@@ -47,12 +49,12 @@ describe("create", () => {
   });
 
   test("retries with a new id when the final path appears before the link, and never touches it", async () => {
-    const ids = ["aa000-alpha", "aa001-bravo"];
+    const ids = ["aa000-alpha", "aa010-bravo"];
     let planted = "";
     const r = await createThread({
       ...env,
       hooks: {
-        newId: () => ids.shift() ?? "aa002-charlie",
+        newId: () => ids.shift() ?? "aa020-charlie",
         beforeLink: async (final) => {
           if (planted === "") {
             planted = final;
@@ -61,13 +63,13 @@ describe("create", () => {
         },
       },
     }, { title: "Collide" });
-    expect(idOf(r)).toBe("aa001-bravo");
+    expect(idOf(r)).toBe("aa010-bravo");
     expect(await readFile(planted, "utf8")).toBe("someone else's file\n");
     expect(await tempFiles()).toEqual([]);
   });
 
   test("refuses a reference to a missing thread and writes nothing", async () => {
-    const r = await createThread(env, { title: "Orphan", parent: "aa025-zulu" });
+    const r = await createThread(env, { title: "Orphan", parent: "aa250-zulu" });
     expect(r).toMatchObject({ ok: false, code: 1 });
     expect((await loadThreads(agents)).records.size).toBe(0);
   });
@@ -115,14 +117,109 @@ describe("writer lock", () => {
   });
 });
 
+describe("create ids", () => {
+  test("prefers an unused prefix, then reuses prefixes once the day is full", async () => {
+    const taken = Array.from({ length: 99 }, (_, n) => `${dayOf()}${String(n).padStart(2, "0")}`);
+    const rec = (prefix: string) => `\`\`\`json\n${JSON.stringify({ schema: 1, id: `${prefix}-x`, title: "X", created_at: "2026-11-13T09:00:00Z" })}\n\`\`\`\n\nBody\n`;
+    await mkdir(path.join(agents, "threads"), { recursive: true });
+    for (const prefix of taken) await writeFile(file(`${prefix}-x`), rec(prefix));
+    const id = idOf(await createThread(env, { title: "Last one" }));
+    expect(id.slice(0, 5)).toBe(`${dayOf()}99`);
+    const reused = idOf(await createThread(env, { title: "Too many" }));
+    expect(reused.startsWith(dayOf())).toBe(true);
+    expect(reused.slice(3, 5)).toMatch(/^\d\d$/);
+    expect(new Set([...(await loadThreads(agents)).records.keys()]).size).toBe(101);
+  });
+});
+
+const dayOf = (): string => candidateIds("x", []).at(0)!.slice(0, 3);
+
+describe("rename and tidy", () => {
+  test("rename moves the file, keeps the prefix, and rewrites references to it", async () => {
+    const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
+    const b = idOf(await createThread(env, { title: "Bravo", slug: "bravo", parent: a }));
+    const c = idOf(await createThread(env, { title: "Charlie", slug: "charlie", blockedBy: [a] }));
+    const text = await readFile(file(a), "utf8");
+    const r = await renameThread(env, a, "renamed-alpha");
+    const next = `${a.slice(0, 5)}-renamed-alpha`;
+    expect(r).toMatchObject({ ok: true, id: next, from: a, rewritten: 2 });
+    expect(await Bun.file(file(a)).exists()).toBe(false);
+    expect(await readFile(file(next), "utf8")).toBe(text.replace(`"id": "${a}"`, `"id": "${next}"`));
+    const { records, problems, stale } = await loadThreads(agents);
+    expect(problems).toEqual([]);
+    expect(stale).toEqual([]);
+    expect(records.get(b)!.record.parent).toBe(next);
+    expect(records.get(c)!.record.blocked_by).toEqual([next]);
+    expect(await tempFiles()).toEqual([]);
+  });
+
+  test("rename refuses the current phrase, an unknown thread, and a stale version", async () => {
+    const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
+    expect(await renameThread(env, a, "alpha")).toMatchObject({ ok: false, code: 1 });
+    expect(await renameThread(env, "zz999-none", "x")).toMatchObject({ ok: false, code: 1 });
+    expect(await renameThread(env, a, "beta", { expect: "0".repeat(64) })).toMatchObject({ ok: false, code: 3 });
+    expect(await Bun.file(file(a)).exists()).toBe(true);
+  });
+
+  test("a reference that misses the rewrite is stale but still resolves; tidy rewrites it", async () => {
+    const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
+    const b = idOf(await createThread(env, { title: "Bravo", slug: "bravo", blockedBy: [a] }));
+    // Rename by hand, as another machine or an editor might: file and id change, referrers do not.
+    const next = `${a.slice(0, 5)}-beta`;
+    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await rm(file(a));
+    const loaded = await loadThreads(agents);
+    expect(loaded.stale.map((p) => p.message)).toEqual([`blocked_by ${a} is now ${next}`]);
+    expect(loaded.records.get(b)!.record.blocked_by).toEqual([next]);
+    expect(await readFile(file(b), "utf8")).toContain(`"${a}"`); // not rewritten by a read
+
+    const tidy = await tidyThreads(env);
+    expect(tidy).toMatchObject({ ok: true, rewritten: 1 });
+    expect(await readFile(file(b), "utf8")).toContain(`"${next}"`);
+    expect((await loadThreads(agents)).stale).toEqual([]);
+    expect(await tidyThreads(env)).toMatchObject({ ok: true, rewritten: 0 });
+  });
+
+  test("a write to a record with a stale reference saves the current id", async () => {
+    const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
+    const b = idOf(await createThread(env, { title: "Bravo", slug: "bravo", parent: a }));
+    const next = `${a.slice(0, 5)}-beta`;
+    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await rm(file(a));
+    expect(idOf(await updateThread(env, b, retitle("Bravo 2")))).toBe(b);
+    expect(await readFile(file(b), "utf8")).toContain(`"parent": "${next}"`);
+  });
+
+  test("two files with one prefix are two threads: mutation works and a stale reference stays unresolved", async () => {
+    const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
+    const copy = `${a.slice(0, 5)}-copy`;
+    await writeFile(file(copy), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${copy}"`));
+    expect(await createThread(env, { title: "More" })).toMatchObject({ ok: true });
+    const loaded = await loadThreads(agents);
+    expect(loaded.records.has(a) && loaded.records.has(copy)).toBe(true);
+    expect(resolveRef(a.slice(0, 5), loaded.records, [])).toEqual({ error: `ambiguous ref ${a.slice(0, 5)}: matches ${[a, copy].sort().join(", ")}` });
+    expect(resolveRef(`${a.slice(0, 5)}-old`, loaded.records, [])).toEqual({ error: `ambiguous ref ${a.slice(0, 5)}-old: matches ${[a, copy].sort().join(", ")}` });
+  });
+
+  test("rename refuses a phrase another thread with the same prefix already has", async () => {
+    const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
+    const copy = `${a.slice(0, 5)}-copy`;
+    await writeFile(file(copy), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${copy}"`));
+    const r = await renameThread(env, a, "copy");
+    expect(r).toMatchObject({ ok: false, code: 1 });
+    expect(!r.ok && r.messages[0]).toContain(`${copy} already exists`);
+    expect(await Bun.file(file(a)).exists()).toBe(true);
+  });
+});
+
 describe("blocked mutations", () => {
   test("one malformed record blocks every mutation with named repair guidance", async () => {
     const id = idOf(await createThread(env, { title: "Good" }));
-    await writeFile(file("aa099-bad-record"), "not a record\n");
+    await writeFile(file("aa990-bad-record"), "not a record\n");
     const create = await createThread(env, { title: "More" });
     expect(create).toMatchObject({ ok: false, code: 1 });
     expect(!create.ok && create.messages).toEqual([
-      "threads/aa099-bad-record.md: metadata block must start at byte 0 with a ```json fence; no records changed. Repair the file by hand, then retry.",
+      "threads/aa990-bad-record.md: metadata block must start at byte 0 with a ```json fence; no records changed. Repair the file by hand, then retry.",
     ]);
     const update = await updateThread(env, id, retitle("New"));
     expect(update).toMatchObject({ ok: false, code: 1 });
@@ -216,7 +313,7 @@ describe("update", () => {
 
   test("an unknown thread is an error", async () => {
     await createThread(env, { title: "T", slug: "t" });
-    expect(await updateThread(env, "aa025-zulu", retitle("X"))).toMatchObject({ ok: false, code: 1 });
+    expect(await updateThread(env, "aa250-zulu", retitle("X"))).toMatchObject({ ok: false, code: 1 });
   });
 });
 

@@ -4,10 +4,10 @@ import { link, mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/pr
 import os from "node:os";
 import path from "node:path";
 import { git } from "./git";
-import { graphProblems, loadThreads, sha256Hex, TEMP_PREFIX, THREADS_DIR, type Records } from "./thread-graph";
+import { graphProblems, loadThreads, sha256Hex, TEMP_PREFIX, THREADS_DIR, type Problem, type Records } from "./thread-graph";
 import { applyCreate, type CreateInput, type OpResult } from "./thread-ops";
 import { candidateIds } from "./thread-id";
-import { serializeThread, localTimestamp, type ThreadRecord } from "./thread-record";
+import { localTimestamp, serializeThread, type ThreadRecord } from "./thread-record";
 
 export type WriteResult =
   | { ok: true; id: string; warnings: string[] }
@@ -27,8 +27,8 @@ export interface StoreEnv { agentsPath: string; hooks?: WriteHooks }
 
 const IGNORE_RULE = `/${THREADS_DIR}/${TEMP_PREFIX}*`;
 const LOCK_NAME = "marrow-threads.lock";
-const failed = (code: 1 | 2 | 3, ...messages: string[]): WriteResult => ({ ok: false, code, messages });
-const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+export const failed = (code: 1 | 2 | 3, ...messages: string[]): WriteResult => ({ ok: false, code, messages });
+export const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException).code;
 
 async function acquireLock(agentsPath: string): Promise<{ release: () => Promise<void> } | string> {
@@ -78,18 +78,19 @@ async function ensureIgnore(agentsPath: string): Promise<string | null> {
   return null;
 }
 
-async function withMutation(env: StoreEnv, fn: (records: Records) => Promise<WriteResult>): Promise<WriteResult> {
+// `stale` lists references that name a thread by an old phrase; `records` already point at the current ids.
+export async function withMutation(env: StoreEnv, fn: (records: Records, stale: Problem[]) => Promise<WriteResult>): Promise<WriteResult> {
   const lock = await acquireLock(env.agentsPath);
   if (typeof lock === "string") return failed(1, lock);
   try {
     const ignoreError = await ensureIgnore(env.agentsPath);
     if (ignoreError) return failed(1, ignoreError);
-    const { records, problems } = await loadThreads(env.agentsPath);
+    const { records, problems, stale } = await loadThreads(env.agentsPath);
     const all = [...problems, ...graphProblems(records)];
     if (all.length > 0) {
       return failed(1, ...all.map((p) => `${p.file}: ${p.message}; no records changed. Repair the file by hand, then retry.`));
     }
-    return await fn(records);
+    return await fn(records, stale);
   } finally {
     await lock.release();
   }
@@ -100,7 +101,7 @@ function postProblems(records: Records, record: ThreadRecord, body: string): str
   return graphProblems(next).map((p) => `${p.file}: ${p.message}`);
 }
 
-const tempPath = (agentsPath: string, id: string): string =>
+export const tempPath = (agentsPath: string, id: string): string =>
   path.join(agentsPath, THREADS_DIR, `${TEMP_PREFIX}${id}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
 
 export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteResult> {
@@ -109,7 +110,7 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
     const unlinkTemp = env.hooks?.unlink ?? unlink;
     const candidates = env.hooks?.newId ? Array.from({ length: 10 }, env.hooks.newId) : candidateIds(input.title, records.keys(), new Date(), input.slug);
     for (const id of candidates) {
-      if (records.has(id) || [...records.values()].some((l) => l.record.aliases.includes(id))) continue;
+      if (records.has(id)) continue;
       const op = applyCreate(id, input);
       if (!op.ok) return failed(op.refusal.code, op.refusal.message);
       const problems = postProblems(records, op.record, op.body);
@@ -135,8 +136,36 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
       }
       return { ok: true, id, warnings };
     }
-    return failed(1, "thread: could not find an unused id for this title; use a different title");
+    return failed(1, "thread: no unused id for today: every id with this phrase exists, or the title has no usable words");
   });
+}
+
+const staleFailure = (id: string): WriteResult =>
+  failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry if the change still applies`);
+
+// Replaces one existing record file with a complete new version, unless the file no longer has
+// the hash it was read with. Returns null on success.
+export async function replaceRecord(env: StoreEnv, id: string, record: ThreadRecord, body: string, readHash: string): Promise<WriteResult | null> {
+  const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
+  const tmp = tempPath(env.agentsPath, id);
+  await writeFile(tmp, serializeThread(record, body), { flag: "wx" });
+  try {
+    await env.hooks?.beforeRecheck?.();
+    let current: string | null = null;
+    try {
+      current = sha256Hex(new Uint8Array(await readFile(final)));
+    } catch { /* missing now: treated as changed */ }
+    if (current !== readHash) {
+      await rm(tmp, { force: true });
+      return staleFailure(id);
+    }
+    await env.hooks?.afterRecheck?.();
+    await rename(tmp, final);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    return failed(1, `thread: cannot write ${final}: ${errText(err)}`);
+  }
+  return null;
 }
 
 export function updateThread(
@@ -148,33 +177,13 @@ export function updateThread(
   return withMutation(env, async (records) => {
     const target = records.get(id);
     if (!target) return failed(1, `unknown thread: ${id}`);
-    const stale = (): WriteResult => failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry if the change still applies`);
-    if (opts.expect !== undefined && opts.expect !== target.hash) return stale();
+    if (opts.expect !== undefined && opts.expect !== target.hash) return staleFailure(id);
 
     const result = await op(target, records);
     if (!result.ok) return failed(result.refusal.code, result.refusal.message);
     const problems = postProblems(records, result.record, result.body);
     if (problems.length > 0) return failed(1, ...problems);
 
-    const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
-    const tmp = tempPath(env.agentsPath, id);
-    await writeFile(tmp, serializeThread(result.record, result.body), { flag: "wx" });
-    try {
-      await env.hooks?.beforeRecheck?.();
-      let current: string | null = null;
-      try {
-        current = sha256Hex(new Uint8Array(await readFile(final)));
-      } catch { /* missing now: treated as changed */ }
-      if (current !== target.hash) {
-        await rm(tmp, { force: true });
-        return stale();
-      }
-      await env.hooks?.afterRecheck?.();
-      await rename(tmp, final);
-    } catch (err) {
-      await rm(tmp, { force: true });
-      return failed(1, `thread: cannot write ${final}: ${errText(err)}`);
-    }
-    return { ok: true, id, warnings: [] };
+    return (await replaceRecord(env, id, result.record, result.body, target.hash)) ?? { ok: true, id, warnings: [] };
   });
 }

@@ -4,6 +4,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { ID_RE, parseThread, type ThreadRecord } from "./thread-record";
+import { healRefs } from "./thread-refs";
+
+export { resolveRef, type Resolved } from "./thread-refs";
 
 export interface Loaded { record: ThreadRecord; body: string; hash: string }
 export interface Problem { file: string; message: string }
@@ -19,8 +22,9 @@ export function sha256Hex(bytes: Uint8Array | string): string {
 const problem = (id: string, message: string): Problem => ({ file: `${THREADS_DIR}/${id}.md`, message });
 
 // Parses every `threads/*.md`. Reserved temp files and non-.md entries are not records.
-// Invalid files are reported and left out of `records`, never silently dropped.
-export async function loadThreads(agentsPath: string): Promise<{ records: Records; problems: Problem[] }> {
+// Invalid files are reported and left out of `records`, never silently dropped. `stale` lists
+// references to a thread's old name, already pointed at its current id.
+export async function loadThreads(agentsPath: string): Promise<{ records: Records; problems: Problem[]; stale: Problem[] }> {
   const dir = path.join(agentsPath, THREADS_DIR);
   const records: Records = new Map();
   const problems: Problem[] = [];
@@ -28,7 +32,7 @@ export async function loadThreads(agentsPath: string): Promise<{ records: Record
   try {
     entries = (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() || e.isSymbolicLink()).map((e) => e.name);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { records, problems };
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { records, problems, stale: [] };
     throw err;
   }
   for (const name of entries.filter((n) => n.endsWith(".md") && !n.startsWith(TEMP_PREFIX)).sort()) {
@@ -56,17 +60,18 @@ export async function loadThreads(agentsPath: string): Promise<{ records: Record
     if (parsed.ok) records.set(id, { record: parsed.record, body: parsed.body, hash: sha256Hex(bytes) });
     else problems.push({ file, message: parsed.error });
   }
-  return { records, problems };
+  return { records, problems, stale: healRefs(records).map((s) => problem(s.id, s.message)) };
 }
 
 // What `status` and `doctor` report: files with problems (parse or graph), leftover
-// reserved temp files, and user blockers on open or active threads (deferred work is
+// stale references, leftover reserved temp files, and user blockers on open or active threads (deferred work is
 // set aside on purpose, so it does not ask for attention). A project with no threads/
 // directory is healthy.
-export interface ThreadHealth { invalid: string[]; temps: string[]; userBlockers: Array<{ id: string; text: string }> }
+export interface ThreadHealth { invalid: string[]; stale: string[]; temps: string[]; userBlockers: Array<{ id: string; text: string }> }
 export async function threadHealth(agentsPath: string): Promise<ThreadHealth> {
-  const { records, problems } = await loadThreads(agentsPath);
+  const { records, problems, stale: staleRefs } = await loadThreads(agentsPath);
   const invalid = [...new Set([...problems, ...graphProblems(records)].map((p) => p.file))].sort();
+  const stale = [...new Set(staleRefs.map((p) => p.file))].sort();
   let temps: string[] = [];
   try {
     temps = (await readdir(path.join(agentsPath, THREADS_DIR))).filter((n) => n.startsWith(TEMP_PREFIX)).sort();
@@ -77,7 +82,7 @@ export async function threadHealth(agentsPath: string): Promise<ThreadHealth> {
     .filter((l) => l.record.user_blocker !== null && (l.record.status === "open" || l.record.status === "active"))
     .sort(byPriority)
     .map((l) => ({ id: l.record.id, text: l.record.user_blocker as string }));
-  return { invalid, temps, userBlockers };
+  return { invalid, stale, temps, userBlockers };
 }
 
 // Returns one cycle (as a closed id path) reachable through `next`, or null.
@@ -147,35 +152,10 @@ export function ancestorsOf(id: string, records: Records): ThreadRecord[] {
   return chain;
 }
 
-const MIN_PREFIX = 3;
-
-// Accepts `<id>`, `<alias>`, a unique id prefix, a unique prefix of an id's phrase, or any of
-// those as `<project>#<ref>` where project is one of `projectNames`. Order: id, alias, prefixes.
-export function resolveRef(ref: string, records: Records, projectNames: string[]): { id: string } | { error: string } {
-  let name = ref;
-  const hash = ref.lastIndexOf("#");
-  if (hash >= 0) {
-    if (!projectNames.includes(ref.slice(0, hash))) return { error: `ref ${ref} names a different project` };
-    name = ref.slice(hash + 1);
-  }
-  if (records.has(name)) return { id: name };
-  for (const l of records.values()) if (l.record.aliases.includes(name)) return { id: l.record.id };
-  if (name.length >= MIN_PREFIX) {
-    const ids = [...records.keys()].sort();
-    const phraseOf = (id: string): string => id.slice(id.indexOf("-") + 1);
-    for (const hits of [ids.filter((id) => id.startsWith(name)), ids.filter((id) => id.includes("-") && phraseOf(id).startsWith(name))]) {
-      if (hits.length === 1) return { id: hits[0] };
-      if (hits.length > 1) return { error: `ambiguous ref ${ref}: matches ${hits.join(", ")}` };
-    }
-  }
-  return { error: `unknown thread: ${ref}` };
-}
-
 // Cross-record rules. The caller has already counted parse failures separately.
 export function graphProblems(records: Records): Problem[] {
   const out: Problem[] = [];
   const ids = [...records.keys()].sort();
-  const aliasOwner = new Map<string, string>();
   const checkRef = (from: string, field: string, to: string): boolean => {
     if (to === from) out.push(problem(from, `${field} refers to the thread itself`));
     else if (!records.has(to)) out.push(problem(from, `${field} ${to} does not exist`));
@@ -188,12 +168,6 @@ export function graphProblems(records: Records): Problem[] {
     if (r.parent) checkRef(id, "parent", r.parent);
     for (const b of r.blocked_by) checkRef(id, "blocked_by", b);
     if (r.resolution?.duplicate_of) checkRef(id, "resolution.duplicate_of", r.resolution.duplicate_of);
-    for (const alias of r.aliases) {
-      if (records.has(alias)) out.push(problem(id, `alias ${alias} equals a thread id`));
-      const owner = aliasOwner.get(alias);
-      if (owner) out.push(problem(id, `alias ${alias} is already used by ${owner}`));
-      else aliasOwner.set(alias, id);
-    }
     if (r.status === "closed") {
       const open = childrenOf(id, records).filter((c) => c.record.status !== "closed");
       if (open.length > 0) out.push(problem(id, `closed but child ${open.map((c) => c.record.id).join(", ")} is not closed`));

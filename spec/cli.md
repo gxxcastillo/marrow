@@ -728,15 +728,17 @@ also results if `rg` isn't on `PATH`; `2` also results from `marrow`'s own dispa
 ## `thread`
 
 ```
-marrow thread create <title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--alias <alias>]... [--project <project>]
+marrow thread create <title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--project <project>]
 marrow thread show <ref> [--json] [--project <project>]
 marrow thread list [--ready] [--state <state>] [--blocked-on-user] [--parent <ref>] [--all] [--json] [--project <project>]
 marrow thread set <ref> [field options] [--expect <sha256>] [--project <project>]
 marrow thread close <ref> --kind <kind> --reason <text> [--duplicate-of <ref>] [verification options] [--expect <sha256>] [--project <project>]
+marrow thread rename <ref> [<phrase>] [--expect <sha256>] [--project <project>]
+marrow thread tidy [--project <project>]
 ```
 
 `thread` manages `threads/<id>.md` records (`../CONVENTION.md` → Threads for the format,
-lifecycle, and graph rules). It is a command group: `marrow thread --help` lists the five
+lifecycle, and graph rules). It is a command group: `marrow thread --help` lists the seven
 verbs and `marrow thread <verb> --help` prints that verb's usage, options, and help
 paragraph. Both are generated from the command table, which nests one level for this
 group. Existing commands' help and error output do not change. A missing or unknown verb
@@ -748,22 +750,29 @@ that contains the current directory, or whose parent project directory contains 
 neither resolves to exactly one worktree, the command exits `1` naming the problem. It
 never falls back to another project, and a missing worktree directory is an error.
 
-**Refs.** `<ref>` is a thread `id`, an alias, or a prefix, optionally written
-`<project>#<ref>` (the project part must match the selected project). A ref resolves in
-this order: an exact id, an exact alias, an id that starts with the ref, then an id whose
-phrase (the part after the first `-`) starts with the ref. The two prefix forms need at
-least three characters. A prefix that matches several threads exits `1` and lists them.
+**Refs.** `<ref>` is a thread `id`, its five-character prefix, or the start of either,
+optionally written `<project>#<ref>` (the project part must match the selected project).
+A ref resolves in this order: an exact id, an id that starts with the ref, an id whose
+phrase (the part after the first `-`) starts with the ref, then the one id whose prefix
+equals the ref's text before its first `-`. The two start-of-id forms need at least three
+characters. The last form is how a renamed thread is found by its old name: `ar389-old-title`
+resolves to `ar389-new-title`, and the command prints `thread: ar389-old-title is now
+ar389-new-title` to stderr. A ref that matches several threads exits `1` and lists them.
+That includes a prefix that two threads share (the same day code and `RR` chosen on two
+machines, or reused after a day's 100 pairs are taken): the full id still works.
 An unknown ref exits `1`.
 
 **`create`** writes a new record with `status: open`, the given `--priority`
 (default `2`), and `created_at` set to the current local time with its UTC offset. `<title>` is one line of at
-most 200 characters. `--parent`, `--blocked-by`, and `--alias` set the matching fields;
-the last two repeat. The body is a single `Context` heading. It prints
+most 200 characters. `--parent` and `--blocked-by` set the matching fields;
+`--blocked-by` repeats. The body is a single `Context` heading. It prints
 `created <project>#<id>` to stdout. The id is built as `../CONVENTION.md` → Threads
 describes. `--slug <words>` sets the id's phrase instead of taking it from the title; a
 value that is not one to four lowercase words joined by hyphens, at most 32 characters, is
 a usage error (`2`), as is a title with no usable words when `--slug` is absent. A new record that would create a cycle, an unknown or
-self reference, or an alias conflict is refused.
+self reference, or an existing full id is refused. A prefix no thread has used for the day is
+chosen first; once all 100 are used, prefixes are reused. `create` exits `1` only when every id
+for the day with that phrase already exists.
 
 **`show`** prints the record's metadata, its body, the ancestor chain from the root,
 its children with their statuses, each blocker with its status, and a version: the
@@ -774,7 +783,7 @@ text form labels it `(pass as --expect to set/close)`.
 
 **`list`** prints one line per thread: `<id>  P<priority>  <status>  <title>`, followed
 by `  [blocked]` and/or `  [user]` when the thread has an unfinished blocker or a
-`user_blocker`, then `  (<alias>, ...)` when it has aliases. Results sort by priority, then `created_at` (oldest first), then id. By default `closed` threads are
+`user_blocker`. Results sort by priority, then `created_at` (oldest first), then id. By default `closed` threads are
 omitted and `--all` includes them. Filters combine with AND: `--ready` (open,
 unblocked, and with no unfinished child), `--state <open|active|deferred|closed>`, `--blocked-on-user` (has a
 `user_blocker`), and `--parent <ref>` (direct children). `--state closed` includes closed
@@ -791,16 +800,15 @@ prints `No threads.`. There is no stored index or cache; every read parses the f
 | parent         | `--parent <ref>` or `--no-parent`                                        |
 | blockers       | `--add-blocker <ref>` and `--remove-blocker <ref>`, both repeatable      |
 | user blocker   | `--user-blocker <text>` or `--no-user-blocker`                           |
-| aliases        | `--add-alias <alias>` and `--remove-alias <alias>`, both repeatable      |
 
 `set` prints `updated <project>#<id>` and `close` prints `closed <project>#<id>`, both to
 stdout. A clearing option together with its setting counterpart is a usage error (`2`). Removing a
-blocker or alias the thread does not have is refused, to catch typos; adding one it
+blocker the thread does not have is refused, to catch typos; adding one it
 already has changes nothing. `set
 --status open` on a `closed` thread reopens it and clears `resolution` and
 `verification`; `set --status active` or `deferred` on a `closed` thread is refused.
 Entering `active` with an unfinished blocker or a `user_blocker` is refused. Every
-relationship edit and every reopen re-runs the cycle, wait-graph, and alias checks.
+relationship edit and every reopen re-runs the cycle and wait-graph checks.
 
 **`close`** sets `status: closed`. `--kind` is `completed`, `declined`, `duplicate`,
 `limitation`, or `cancelled`. `--reason` is required, non-empty, and may be long.
@@ -810,6 +818,24 @@ Verification options, all optional: `--verify-command <text>`, `--verify-result 
 `--verify-dirty`. Closing a thread with a child that is not `closed` is refused, naming
 the children. Closing an already `closed` thread is refused. marrow does not run the
 command or judge the evidence.
+
+**`rename`** changes a thread's phrase and keeps its prefix. `<phrase>` is one to four
+lowercase words joined by hyphens, at most 32 characters (a usage error otherwise); without
+it the phrase comes from the current title, and a title with no usable words is a usage
+error. Renaming to the current phrase is refused. It publishes the record under the new
+file name with the new `id`, then removes the old file, then rewrites `parent`,
+`blocked_by`, and `resolution.duplicate_of` in every record that named the thread. A
+record that cannot be rewritten gets a stderr warning and keeps working, because its
+reference still resolves by prefix while no other thread shares it. A phrase that makes the
+id of an existing thread is refused. It prints `renamed <project>#<old> to <project>#<new>`,
+plus `(updated references in <n>)` when records were rewritten. `--expect` applies to the
+renamed record. A crash between publishing and removing leaves two files for one thread, which
+nothing reports; delete the old file by hand.
+
+**`tidy`** rewrites every record that names a thread by an old phrase so it names the
+current id. It prints `updated references in <n> records` or `no stale references`.
+Reads and other writes already treat such references as pointing at the current id, and a
+write of that record saves the current id.
 
 **Writes and versions.** `set` and `close` accept `--expect <sha256>`, a `version` from
 `show`. When given, the write is refused with exit `3` if the file's current hash
@@ -833,16 +859,15 @@ editor.
    first `thread create` in a project performs this step, and that is the opt-in.
    The new `.gitignore` is an ordinary working-memory change that `sync` commits.
 3. Parse every `threads/*.md` record and validate the whole graph. If any record is
-   invalid, or the graph has a cycle, an unresolved reference, or an alias conflict,
+   invalid, or the graph has a cycle or an unresolved reference,
    exit `1` and write nothing: `threads/<id>.md: <problem>; no records changed. Repair
    the file by hand, then retry.` One line per problem.
 4. Apply the change to the in-memory graph and validate it again. A refusal exits `1`.
 5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it.
    - `create` then publishes with `link(temp, final)`, which fails if `<final>` exists.
-     On collision it tries the next candidate id: the other digits for the day, then a
-     longer phrase (five, then six title words, at most 40 characters; a `--slug` has no
-     longer form). If none is free it exits `1`. It never renames over an existing record.
-   - `set` and `close` compare the target's current hash with the one read in step 3
+     On collision it tries the next candidate id: another unused `RR` for the day. If none
+     is free it exits `1`. It never renames over an existing record.
+   - `set`, `close`, `rename`, and `tidy` compare each target's current hash with the one read in step 3
      (and `--expect` if given), then rename the temp file over the target. A mismatch
      removes the temp file and exits `3`.
 6. Unlink only the temp name. If that fails after a `create` link, the record is
@@ -852,7 +877,9 @@ editor.
    by readers, and never modified later.
 7. Release the lock.
 
-Each mutation changes exactly one record. Readers never take the lock. A reader sees each
+Each of `create`, `set`, and `close` changes exactly one record. `rename` changes the
+renamed record and then each record that references it, one file at a time under the same lock;
+`tidy` changes each record with a stale reference. Readers never take the lock. A reader sees each
 record as absent or complete, and a scan of several files is not a snapshot. The
 rename in step 5 narrows but does not close the window in which an editor's save of the
 same file can be overwritten: a body edit landing after the final hash comparison and
@@ -868,7 +895,9 @@ complete when a record was skipped. `show` of an unknown or invalid target exits
 **Status and doctor.** `status` appends a `<n> invalid thread records` signal to a
 project's `STATUS` when `threads/` contains any. `doctor` adds one `WARN` check per
 project naming invalid records and leftover reserved temp files (`threads/.tmp-*`), with
-the repair stated as editing or deleting them by hand. A project with no `threads/`
+the repair stated as editing or deleting them by hand. It adds a second `WARN` naming
+records that refer to a renamed thread by its old phrase, with `marrow thread tidy` as the
+repair. `status` does not signal stale references. A project with no `threads/`
 directory is neither flagged nor required to have one. Neither command validates
 anything beyond record structure and graph rules.
 
@@ -941,8 +970,8 @@ marrow doctor                          # verify marrow's setup and safety
 marrow grep "TODO" -C2                 # cross-project search, rg flags pass through
 marrow thread create "Ship the importer" --priority 1   # new tracked work in the current project
 marrow thread list --ready             # ready work (see list) in priority order
-marrow thread show k3v9qz              # record, ancestors, children, blockers, version
-marrow thread close k3v9qz --kind completed --reason "merged in abc1234"
+marrow thread show kt237              # record, ancestors, children, blockers, version
+marrow thread close kt237 --kind completed --reason "merged in abc1234"
 marrow convention                      # what should be inside .agents/
 marrow update                          # update the managed install (refuses a dev checkout)
 ```

@@ -114,13 +114,13 @@ export async function templateVersion(toolRoot: string, name: string): Promise<s
 // The persistence block is recognized by its heading plus the identifying sentence
 // beneath it — never by heading text alone, since a user's own unrelated `## Persistence`
 // section must not be treated as managed content. `LEGACY_PERSISTENCE_SECTION_RE` covers
-// one older on-disk heading (`## Persistence`, before the section was renamed) so an
+// both older headings (`## Persistence` and `## Working memory via marrow`) so an
 // already-attached project still carrying it is fully matched and replaced, not stranded,
 // on its next `refresh`. Stops at the next heading (or true end-of-string) rather than
 // devouring the rest of the file — an old-style README may have content of the user's own
 // after this section.
-const CURRENT_PERSISTENCE_SECTION_RE = /^## Working memory via marrow\r?\n[\s\S]*?(?=\r?\n#{1,6}[ \t]|(?![\s\S]))/m;
-const LEGACY_PERSISTENCE_SECTION_RE = /^## Persistence\r?\n[\s\S]*?(?=\r?\n#{1,6}[ \t]|(?![\s\S]))/m;
+const CURRENT_PERSISTENCE_SECTION_RE = /^## Marrow\r?\n[\s\S]*?(?=\r?\n#{1,6}[ \t]|(?![\s\S]))/m;
+const LEGACY_PERSISTENCE_SECTION_RE = /^## (?:Persistence|Working memory via marrow)\r?\n[\s\S]*?(?=\r?\n#{1,6}[ \t]|(?![\s\S]))/m;
 const MARROW_PERSISTENCE_SENTENCE_RE = /^This directory is a git worktree of the private (?:`marrow` repo|marrow vault) \(branch: `[^`\r\n]+`\)\.\r?$/m;
 
 function persistenceSection(existing: string): RegExpExecArray | null {

@@ -15,13 +15,13 @@ function build(obj: Record<string, unknown>, body: string): OpResult {
   return result.ok ? { ok: true, record: result.record, body } : refuse(result.error);
 }
 
-export interface CreateInput { title: string; slug?: string; priority?: number; parent?: string; blockedBy?: string[]; aliases?: string[] }
+export interface CreateInput { title: string; slug?: string; priority?: number; parent?: string; blockedBy?: string[] }
 
 export function applyCreate(id: string, input: CreateInput): OpResult {
   return build({
     schema: 1, id, title: input.title, status: "open", priority: input.priority ?? 2,
     parent: input.parent ?? null, blocked_by: input.blockedBy ?? [], user_blocker: null,
-    aliases: input.aliases ?? [], resolution: null, verification: null, created_at: localTimestamp(),
+    resolution: null, verification: null, created_at: localTimestamp(),
   }, "## Context\n");
 }
 
@@ -33,8 +33,6 @@ export interface SetChange {
   addBlockers?: string[];
   removeBlockers?: string[];
   userBlocker?: string | null; // null clears
-  addAliases?: string[];
-  removeAliases?: string[];
 }
 
 function editList(current: string[], add: string[] = [], remove: string[] = [], what: string): string[] | string {
@@ -58,9 +56,6 @@ export function applySet(target: Loaded, records: Records, change: SetChange): O
   const blockers = editList(r.blocked_by, change.addBlockers, change.removeBlockers, "blocked_by");
   if (typeof blockers === "string") return refuse(blockers);
   obj.blocked_by = blockers;
-  const aliases = editList(r.aliases, change.addAliases, change.removeAliases, "aliases");
-  if (typeof aliases === "string") return refuse(aliases);
-  obj.aliases = aliases;
 
   if (change.status === "closed") return refuse("use `marrow thread close` to close a thread", 2);
   if (change.status !== undefined && change.status !== r.status) {

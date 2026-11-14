@@ -1,7 +1,7 @@
-# .agents routing guide — {{project}}
+# {{project}} — working memory
 
-Purpose: route agents to this project's working memory quickly. Structure and maintenance
-rules: `marrow convention` (canonical; this file does not restate it).
+Private working memory for {{project}}. Start with `current-state.md`.
+Structure and maintenance rules: `marrow convention` (canonical).
 
 ## Ownership
 

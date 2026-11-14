@@ -20,22 +20,23 @@ export interface ThreadRecord {
   parent: string | null;
   blocked_by: string[];
   user_blocker: string | null;
-  aliases: string[];
   resolution: Resolution | null;
   verification: Verification | null;
   created_at: string;
   extra: Record<string, unknown>; // unknown top-level keys, preserved on rewrite
 }
 
-// `<LL><NN><R>-<phrase>` (src/thread-id.ts), at most 48 characters.
+// `<LL><N><RR>-<phrase>` (src/thread-id.ts), at most 48 characters. The five-character prefix
+// is the thread's identity: unique in a project and fixed at creation. The phrase can be renamed.
+export const PREFIX_RE = /^[a-hjkmnp-tv-z]{2}[0-9]{3}$/;
 export const ID_RE = /^(?=.{7,48}$)[a-hjkmnp-tv-z]{2}[0-9]{3}(?:-[a-z0-9]+)+$/;
-export const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const prefixOf = (id: string): string => id.slice(0, 5);
 // RFC 3339 to the second, with `Z` or a numeric offset. New records carry the
 // writer's local offset so the date reads as the author's own day.
 const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/;
 const KNOWN_KEYS = [
   "schema", "id", "title", "status", "priority", "parent", "blocked_by",
-  "user_blocker", "aliases", "resolution", "verification", "created_at",
+  "user_blocker", "resolution", "verification", "created_at",
 ];
 
 export function localTimestamp(date = new Date()): string {
@@ -145,7 +146,6 @@ export function recordFromObject(obj: Record<string, unknown>): ThreadRecord {
     parent: optionalId(obj.parent ?? null, "parent"),
     blocked_by: stringList(obj.blocked_by ?? [], "blocked_by", (s) => ID_RE.test(s), "thread id"),
     user_blocker: userBlocker === null ? null : oneLine(userBlocker, "user_blocker", 500),
-    aliases: stringList(obj.aliases ?? [], "aliases", (s) => ALIAS_RE.test(s), "alias"),
     resolution: obj.resolution == null ? null : parseResolution(obj.resolution),
     verification: obj.verification == null ? null : parseVerification(obj.verification),
     created_at: obj.created_at as string,

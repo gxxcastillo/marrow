@@ -9,7 +9,6 @@ export function listLine(r: ThreadRecord, records: Records): string {
   const marks = [
     unfinishedBlockers(r, records).length > 0 ? "[blocked]" : "",
     r.user_blocker !== null ? "[user]" : "",
-    r.aliases.length > 0 ? `(${r.aliases.join(", ")})` : "",
   ].filter(Boolean);
   return [`${r.id}  P${r.priority}  ${r.status}  ${r.title}`, ...marks].join("  ");
 }
@@ -34,7 +33,6 @@ export function showText(key: string, l: Loaded, records: Records): string {
   const view = showJson(l, records);
   const row = (b: { id: string; title: string | null; status: string | null }) => `  ${b.id}  ${b.status ?? "missing"}  ${b.title ?? ""}`.trimEnd();
   const lines = [`${key}#${r.id}  ${r.title}`, `status: ${r.status}  priority: ${r.priority}${view.blocked ? "  (blocked)" : ""}`];
-  if (r.aliases.length > 0) lines.push(`aliases: ${r.aliases.join(", ")}`);
   if (r.user_blocker !== null) lines.push(`user blocker: ${r.user_blocker}`);
   if (r.resolution) {
     lines.push(`resolution: ${r.resolution.kind}${r.resolution.duplicate_of ? ` of ${r.resolution.duplicate_of}` : ""} — ${r.resolution.reason}`);

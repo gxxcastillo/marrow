@@ -1,7 +1,7 @@
 // Helpers shared by the `marrow thread` verb handlers (thread.ts).
 
 import type { Context, Parsed } from "../cli-core";
-import { graphProblems, loadThreads, resolveRef, type Problem, type Records } from "../thread-graph";
+import { graphProblems, loadThreads, resolveRef, type Problem, type Records, type Resolved } from "../thread-graph";
 import { resolveThreadProject, type ThreadProject } from "../thread-project";
 import type { WriteResult } from "../thread-store";
 
@@ -28,11 +28,17 @@ export function incomplete(problems: Problem[]): number {
   return 1;
 }
 
+// A ref that matched by prefix after its phrase changed says so, so the old spelling gets fixed.
+export function noteRenamed(r: Resolved): void {
+  if ("id" in r && r.renamedFrom) console.error(`thread: ${r.renamedFrom} is now ${r.id}`);
+}
+
 export function resolveAll(refs: string[], o: Opened): string[] | string {
   const ids: string[] = [];
   for (const ref of refs) {
     const r = resolveRef(ref, o.records, o.p.names);
     if ("error" in r) return `thread: ${r.error}`;
+    noteRenamed(r);
     ids.push(r.id);
   }
   return ids;

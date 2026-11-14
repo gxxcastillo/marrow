@@ -217,7 +217,7 @@ describe("refresh", () => {
     expect(await noteStatus(fx.toolRoot, beta, "beta")).toBe("current");
     expect(existsSync(path.join(alpha, ".agents", "README.md"))).toBe(true);
     const readmeContent = await readFile(path.join(alpha, ".agents", "README.md"), "utf8");
-    expect(readmeContent).toContain(".agents routing guide");
+    expect(readmeContent).toContain("# alpha — working memory");
   });
 
   test("errors on a deleted project directory named explicitly", async () => {

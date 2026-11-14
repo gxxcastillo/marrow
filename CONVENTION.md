@@ -152,31 +152,48 @@ can record an accepted limitation. A constraint future contributors must honor s
 needs canonizing in a shared source (rule 4 above). Closing a thread does not replace a
 spec or an ADR.
 
-**File.** `threads/<id>.md`. The `<id>` and the path are fixed at creation and never
-change, including when the title is edited. A thread is displayed as `<project>#<id>`.
-Relationships stay inside one project.
+**File.** `threads/<id>.md`. A thread is displayed as `<project>#<id>`. Relationships stay
+inside one project. The full id is the thread's identity and is unique in the project. The
+five-character prefix at its start is a shortcut: it normally names one thread, but two
+threads can share one. The phrase after it can be changed with `marrow thread rename`, which
+renames the file and the record's `id` and rewrites the references to it. Editing the title
+does not change the id. Close a thread rather than deleting it.
 
-An id is `<LL><NN><R>-<phrase>`, for example `eg473-fleet-compaction`:
+An id is `<LL><N><RR>-<phrase>`, for example `kt237-fleet-compaction`:
 
-- `LL` and `NN` give the creation day (the author's local day) as a day count within the
-  century. Day 0 is 2001-01-01. `LL` is the count divided by 100, written as two letters of
-  the 22 Crockford letters (`a b c d e f g h j k m n p q r s t v w x y z`, index 0 to 21,
-  first letter times 22 plus second). `NN` is the count modulo 100 as two digits. The
-  count restarts at `aa00` on 2101-01-01. 2026-11-13 is day 9,447, which is `eg47`.
-- `R` is a random digit. A new id uses a digit no other thread created that day already
-  uses, until all ten are in use.
+- `LL` and `N` give the creation day (the author's local day) as a day count within a
+  ten-year cycle. Cycles start on January 1 of 2001, 2011, 2021, 2031, and so on; day 0
+  is the first day of the cycle. `LL` is the count divided by 10, written as two letters
+  of the 22 Crockford letters (`a b c d e f g h j k m n p q r s t v w x y z`, index 0 to
+  21, first letter times 22 plus second). `N` is the count modulo 10. There are 4,840 day
+  codes and a cycle has at most 3,653 days. 2026-11-13 is day 2,142 of the cycle that
+  began 2021-01-01, which is `kt2`. 2030-12-31 is `tq1`; 2031-01-01 is `aa0` again.
+- `RR` is two random digits, `00` to `99`. A new id uses a pair that no existing thread
+  with the same day code has, whatever its year, so the prefix normally names one thread.
+  When all 100 pairs are used, pairs are reused and only the full id must be unused. Two
+  machines creating threads on the same day can also pick the same pair; the merge is clean
+  and both threads keep their ids.
 - The phrase is the first four words of the title, at most 32 characters: lowercase ASCII
   letters and digits joined by hyphens, with accents removed, a possessive `'s` dropped,
-  and the words `a an the of to for in on and or with as` skipped. It is fixed at creation
+  and the words `a an the of to for in on and or with as` skipped. It is chosen at creation
   and may no longer match the title. `marrow thread create --slug <words>` sets the phrase
   directly: one to four lowercase words joined by hyphens, at most 32 characters, used as
   written.
 - A title with no usable words (for example one made only of the skipped words) needs
   `--slug`; `create` refuses it otherwise.
 
-Ids sort in creation-day order within a century. Within one day they sort by `R`, so
-`created_at` decides the order of threads created the same day. Ids are at most 48
+Ids sort in creation-day order within a cycle only. A day code repeats every ten years, so
+the day code alone does not identify a day; `created_at` does. Within one day ids sort by
+`RR`, so `created_at` decides the order of threads created the same day. Ids are at most 48
 characters. Nothing checks an id's date against `created_at`.
+
+A stored reference (`parent`, `blocked_by`, `resolution.duplicate_of`) is a full id.
+`marrow thread rename` rewrites the references it finds. A reference that still spells an old
+phrase resolves through its prefix while only one thread has that prefix, and marrow tells
+the user. `marrow thread tidy` rewrites those references, and `marrow doctor` reports them.
+If the prefix is shared, the reference does not resolve and the project is invalid until it
+is corrected. A ref typed to `marrow thread` may be a prefix; if it matches several threads
+the command exits `1` and lists them. In prose, write the prefix or the full id.
 
 The file begins at byte zero with one fenced JSON metadata block, then a blank line, then
 the Markdown body:
@@ -185,14 +202,13 @@ the Markdown body:
 ```json
 {
   "schema": 1,
-  "id": "k3v9qz",
+  "id": "kt237-short-statement",
   "title": "Short statement of the outcome",
   "status": "open",
   "priority": 2,
   "parent": null,
   "blocked_by": [],
   "user_blocker": null,
-  "aliases": [],
   "resolution": null,
   "verification": null,
   "created_at": "2026-11-09T21:00:00-08:00"
@@ -205,21 +221,21 @@ Body: context, reasoning, next action.
 The block is JSON with two-space indentation and the key order shown. The opening line is
 the three-backtick `json` fence and the first following line made of exactly three
 backticks closes it. marrow rewrites the block in this form. Unknown keys are preserved on rewrite and written after
-the known keys in lexicographic order. A record is invalid when the block is missing or
+the known keys in lexicographic order. Records written before 2026-11-13 may carry an `aliases` key. marrow
+no longer reads it and preserves it like any unknown key. A record is invalid when the block is missing or
 malformed, has duplicate keys, has a `schema` other than `1`, has a field of the wrong
 type, or has an `id` that differs from its file name.
 
 | Field          | Type and rule                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `schema`       | integer `1`                                                                                                        |
-| `id`           | the file name without `.md`, in the form `<LL><NN><R>-<phrase>` described under File                               |
+| `id`           | the file name without `.md`, in the form `<LL><N><RR>-<phrase>` described under File                              |
 | `title`        | required one-line string, at most 200 characters                                                                   |
 | `status`       | `open`, `active`, `deferred`, or `closed`; default `open`                                                          |
 | `priority`     | integer 0 to 4, lower first; default `2`                                                                           |
 | `parent`       | thread `id` or `null`; at most one parent                                                                          |
 | `blocked_by`   | array of thread `id`s, unique, sorted; a blocker releases when it is `closed` in any way                           |
 | `user_blocker` | one-line string, at most 500 characters, or `null`; the request the user must act on, never proof it was approved   |
-| `aliases`      | sorted array of unique strings matching `[a-z0-9][a-z0-9._-]{0,63}`; unique across the project and never equal to any thread `id` |
 | `resolution`   | `null`, or when `status` is `closed` an object `{kind, reason, duplicate_of?}`                                     |
 | `verification` | `null`, or when `status` is `closed` an object with optional `command`, `result`, `commit`, `dirty`                |
 | `created_at`   | `YYYY-MM-DDTHH:MM:SS` plus `Z` or a `±HH:MM` offset, immutable. New records carry the writer's local offset, so the date is the author's own day. There is no `updated_at`; git records when a record changed |
@@ -434,7 +450,7 @@ recognizes it by its heading and the identifying sentence beneath it, so it need
 surrounding markers of its own:
 
 ```markdown
-## Working memory via marrow
+## Marrow
 
 This directory is a git worktree of the private marrow vault (branch: `<project>`).
 It has its own complete git history, kept separate from the parent repo's: the
