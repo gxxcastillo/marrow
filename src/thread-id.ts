@@ -4,9 +4,7 @@
 //
 // LL and NN spell the creation day as a day count within the century (LL = count / 100 in the
 // 22 Crockford letters, NN = count mod 100). R is a random digit. The phrase is the first words
-// of the title, fixed at creation. A title with no usable words gets the six-character random id.
-
-import { newId } from "./thread-record";
+// of the title, fixed at creation; `--slug` sets it directly.
 
 const LETTERS = "abcdefghjkmnpqrstvwxyz";
 const CENTURY_START_YEAR = 2001; // day 0 is 2001-01-01; the count restarts on 2101-01-01
@@ -58,7 +56,7 @@ export function checkSlug(slug: string): string | null {
 // longer forms.
 export function candidateIds(title: string, existing: Iterable<string>, date = new Date(), slug?: string): string[] {
   const words = slug === undefined ? titleWords(title) : [slug];
-  if (words.length === 0) return Array.from({ length: 10 }, newId);
+  if (words.length === 0) return [];
   const day = dayPrefix(date);
   const used = new Set<string>();
   for (const id of existing) if (id.startsWith(day) && /^\d-/.test(id.slice(day.length))) used.add(id[day.length]);

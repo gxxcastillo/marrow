@@ -41,18 +41,18 @@ describe("create", () => {
 
   test("keeps existing .gitignore lines and adds the rule once", async () => {
     await writeFile(path.join(agents, ".gitignore"), "scratch/");
-    await createThread(env, { title: "A" });
-    await createThread(env, { title: "B" });
+    await createThread(env, { title: "A", slug: "a" });
+    await createThread(env, { title: "B", slug: "b" });
     expect(await readFile(path.join(agents, ".gitignore"), "utf8")).toBe("scratch/\n/threads/.tmp-*\n");
   });
 
   test("retries with a new id when the final path appears before the link, and never touches it", async () => {
-    const ids = ["aaaaaa", "bbbbbb"];
+    const ids = ["aa000-alpha", "aa001-bravo"];
     let planted = "";
     const r = await createThread({
       ...env,
       hooks: {
-        newId: () => ids.shift() ?? "cccccc",
+        newId: () => ids.shift() ?? "aa002-charlie",
         beforeLink: async (final) => {
           if (planted === "") {
             planted = final;
@@ -61,13 +61,13 @@ describe("create", () => {
         },
       },
     }, { title: "Collide" });
-    expect(idOf(r)).toBe("bbbbbb");
+    expect(idOf(r)).toBe("aa001-bravo");
     expect(await readFile(planted, "utf8")).toBe("someone else's file\n");
     expect(await tempFiles()).toEqual([]);
   });
 
   test("refuses a reference to a missing thread and writes nothing", async () => {
-    const r = await createThread(env, { title: "Orphan", parent: "zzzzzz" });
+    const r = await createThread(env, { title: "Orphan", parent: "aa025-zulu" });
     expect(r).toMatchObject({ ok: false, code: 1 });
     expect((await loadThreads(agents)).records.size).toBe(0);
   });
@@ -109,7 +109,7 @@ describe("writer lock", () => {
   });
 
   test("the lock is not tracked or visible to git status", async () => {
-    await createThread(env, { title: "T" });
+    await createThread(env, { title: "T", slug: "t" });
     await writeFile(await lockPath(), "{}");
     expect((await git(["status", "--porcelain"], agents)).stdout).not.toContain("lock");
   });
@@ -118,11 +118,11 @@ describe("writer lock", () => {
 describe("blocked mutations", () => {
   test("one malformed record blocks every mutation with named repair guidance", async () => {
     const id = idOf(await createThread(env, { title: "Good" }));
-    await writeFile(file("badbad"), "not a record\n");
+    await writeFile(file("aa099-bad-record"), "not a record\n");
     const create = await createThread(env, { title: "More" });
     expect(create).toMatchObject({ ok: false, code: 1 });
     expect(!create.ok && create.messages).toEqual([
-      "threads/badbad.md: metadata block must start at byte 0 with a ```json fence; no records changed. Repair the file by hand, then retry.",
+      "threads/aa099-bad-record.md: metadata block must start at byte 0 with a ```json fence; no records changed. Repair the file by hand, then retry.",
     ]);
     const update = await updateThread(env, id, retitle("New"));
     expect(update).toMatchObject({ ok: false, code: 1 });
@@ -132,16 +132,16 @@ describe("blocked mutations", () => {
   });
 
   test("an invalid graph (hand-made cycle) blocks mutation", async () => {
-    const a = idOf(await createThread(env, { title: "A" }));
-    const b = idOf(await createThread(env, { title: "B", blockedBy: [a] }));
+    const a = idOf(await createThread(env, { title: "A", slug: "a" }));
+    const b = idOf(await createThread(env, { title: "B", slug: "b", blockedBy: [a] }));
     const text = await readFile(file(a), "utf8");
     await writeFile(file(a), text.replace('"blocked_by": []', `"blocked_by": ["${b}"]`));
-    const r = await createThread(env, { title: "C" });
+    const r = await createThread(env, { title: "C", slug: "c" });
     expect(!r.ok && r.messages.join("\n")).toContain("blocked_by cycle");
   });
 
   test("a future-schema record blocks mutation", async () => {
-    const id = idOf(await createThread(env, { title: "A" }));
+    const id = idOf(await createThread(env, { title: "A", slug: "a" }));
     const text = await readFile(file(id), "utf8");
     await writeFile(file(id), text.replace('"schema": 1', '"schema": 2'));
     const r = await updateThread(env, id, retitle("B"));
@@ -163,7 +163,7 @@ describe("update", () => {
   });
 
   test("a stale --expect version exits 3 and changes nothing; a body edit invalidates the token", async () => {
-    const id = idOf(await createThread(env, { title: "T" }));
+    const id = idOf(await createThread(env, { title: "T", slug: "t" }));
     const version = (await loadThreads(agents)).records.get(id)!.hash;
     await writeFile(file(id), (await readFile(file(id), "utf8")) + "\nadded prose\n");
     const stale = await updateThread(env, id, retitle("X"), { expect: version });
@@ -174,7 +174,7 @@ describe("update", () => {
   });
 
   test("an editor change before the final hash check is detected (exit 3) and preserved", async () => {
-    const id = idOf(await createThread(env, { title: "T" }));
+    const id = idOf(await createThread(env, { title: "T", slug: "t" }));
     const edited = (await readFile(file(id), "utf8")) + "\neditor change\n";
     const r = await updateThread({
       ...env,
@@ -186,7 +186,7 @@ describe("update", () => {
   });
 
   test("documented gap: an editor save between the final check and the rename is overwritten", async () => {
-    const id = idOf(await createThread(env, { title: "T" }));
+    const id = idOf(await createThread(env, { title: "T", slug: "t" }));
     const edited = (await readFile(file(id), "utf8")) + "\nlost editor change\n";
     const r = await updateThread({
       ...env,
@@ -215,8 +215,8 @@ describe("update", () => {
   });
 
   test("an unknown thread is an error", async () => {
-    await createThread(env, { title: "T" });
-    expect(await updateThread(env, "zzzzzz", retitle("X"))).toMatchObject({ ok: false, code: 1 });
+    await createThread(env, { title: "T", slug: "t" });
+    expect(await updateThread(env, "aa025-zulu", retitle("X"))).toMatchObject({ ok: false, code: 1 });
   });
 });
 
@@ -238,7 +238,7 @@ describe("temp files and interrupted writes", () => {
   });
 
   test("active and abandoned reserved temp files are never staged by git add -A", async () => {
-    await createThread({ ...env, hooks: { unlink: async () => { throw new Error("simulated"); } } }, { title: "A" });
+    await createThread({ ...env, hooks: { unlink: async () => { throw new Error("simulated"); } } }, { title: "A", slug: "a" });
     await writeFile(path.join(agents, "threads", ".tmp-zzzzzz-1-deadbeef"), "partial");
     await git(["add", "-A"], agents);
     const staged = (await git(["diff", "--cached", "--name-only"], agents)).stdout.split("\n");
@@ -275,7 +275,7 @@ describe("temp files and interrupted writes", () => {
     await mkdir(path.join(agents, "threads"), { recursive: true });
     await writeFile(path.join(agents, "threads", ".tmp-tracked"), "x");
     await git(["add", "-f", "threads/.tmp-tracked"], agents);
-    const r = await createThread(env, { title: "T" });
+    const r = await createThread(env, { title: "T", slug: "t" });
     expect(!r.ok && r.messages[0]).toContain("reserved temp files are tracked");
     await rm(path.join(agents, "threads", ".tmp-tracked"));
   });

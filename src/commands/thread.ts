@@ -3,7 +3,7 @@
 import { invocation, type Context, type Group, type OptionDef, type Parsed } from "../cli-core";
 import { git } from "../git";
 import { byPriority, isReady, resolveRef } from "../thread-graph";
-import { checkSlug } from "../thread-id";
+import { checkSlug, titleWords } from "../thread-id";
 import { applyClose, applySet, type SetChange } from "../thread-ops";
 import { KINDS, STATUSES, type Kind, type Status, type Verification } from "../thread-record";
 import { createThread, updateThread } from "../thread-store";
@@ -28,6 +28,7 @@ async function create({ values: v, positionals }: Parsed, ctx: Context): Promise
   const slug = str(v, "slug");
   const slugError = slug === undefined ? null : checkSlug(slug);
   if (slugError) return usageError("create", slugError);
+  if (slug === undefined && titleWords(positionals[0]).length === 0) return usageError("create", "the title has no usable words for an id; pass --slug");
   const o = await open(v, ctx);
   if (typeof o === "number") return o;
   const refs = resolveNamed({ parent: one(str(v, "parent")), blockedBy: many(v, "blocked-by") }, o);

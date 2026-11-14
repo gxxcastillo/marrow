@@ -3,7 +3,7 @@ import { ancestorsOf, byPriority, graphProblems, isReady, resolveRef, type Recor
 import { applyClose, applyCreate, applySet, type OpResult } from "../src/thread-ops";
 import { recordFromObject, type ThreadRecord } from "../src/thread-record";
 
-const ids = { a: "aaaaaa", b: "bbbbbb", c: "cccccc", d: "dddddd" };
+const ids = { a: "aa000-alpha", b: "aa001-bravo", c: "aa002-charlie", d: "aa003-delta" };
 
 function rec(id: string, over: Record<string, unknown> = {}): ThreadRecord {
   return recordFromObject({ schema: 1, id, title: `thread ${id}`, created_at: "2026-11-09T21:00:00Z", ...over });
@@ -27,8 +27,8 @@ describe("graph validation", () => {
 
   test("reports missing and self references", () => {
     const out = messages(world(rec(ids.a, { parent: ids.a, blocked_by: [ids.b] })));
-    expect(out).toContain("threads/aaaaaa.md: parent refers to the thread itself");
-    expect(out).toContain("threads/aaaaaa.md: blocked_by bbbbbb does not exist");
+    expect(out).toContain("threads/aa000-alpha.md: parent refers to the thread itself");
+    expect(out).toContain("threads/aa000-alpha.md: blocked_by aa001-bravo does not exist");
   });
 
   test("rejects parent, blocker, wait-graph, and duplicate-chain cycles", () => {
@@ -44,19 +44,19 @@ describe("graph validation", () => {
 
   test("a closed blocker or child releases the wait edge", () => {
     expect(graphProblems(world(closed(ids.a), rec(ids.b, { parent: ids.a, blocked_by: [ids.a] })))).toEqual([
-      expect.objectContaining({ message: expect.stringContaining("closed but child bbbbbb is not closed") }),
+      expect.objectContaining({ message: expect.stringContaining("closed but child aa001-bravo is not closed") }),
     ]);
     expect(graphProblems(world(closed(ids.a), closed(ids.b, { parent: ids.a, blocked_by: [ids.a] })))).toEqual([]);
   });
 
   test("rejects alias conflicts and aliases equal to an id", () => {
     const out = messages(world(rec(ids.a, { aliases: ["shared"] }), rec(ids.b, { aliases: ["shared", ids.c] }), rec(ids.c)));
-    expect(out.join("\n")).toContain("alias shared is already used by aaaaaa");
-    expect(out.join("\n")).toContain("alias cccccc equals a thread id");
+    expect(out.join("\n")).toContain("alias shared is already used by aa000-alpha");
+    expect(out.join("\n")).toContain("alias aa002-charlie equals a thread id");
   });
 
   test("a closed parent with an unfinished child is invalid", () => {
-    expect(messages(world(closed(ids.a), rec(ids.b, { parent: ids.a }))).join("\n")).toContain("closed but child bbbbbb");
+    expect(messages(world(closed(ids.a), rec(ids.b, { parent: ids.a }))).join("\n")).toContain("closed but child aa001-bravo");
   });
 });
 
@@ -67,16 +67,16 @@ describe("derived views", () => {
       rec(ids.b, { blocked_by: [ids.a] }),
       rec(ids.c, { user_blocker: "approve the plan" }),
       rec(ids.d, { status: "deferred" }),
-      closed("eeeeee"),
-      rec("ffffff", { blocked_by: ["eeeeee"] }),
-      rec("gggggg", { status: "active" }),
-      rec("hhhhhh"),
-      rec("jjjjjj", { parent: "hhhhhh", status: "deferred" }),
-      rec("kkkkkk"),
-      closed("mmmmmm", { parent: "kkkkkk" }),
+      closed("aa004-echo"),
+      rec("aa005-foxtrot", { blocked_by: ["aa004-echo"] }),
+      rec("aa006-golf", { status: "active" }),
+      rec("aa007-hotel"),
+      rec("aa008-juliet", { parent: "aa007-hotel", status: "deferred" }),
+      rec("aa009-kilo"),
+      closed("aa010-mike", { parent: "aa009-kilo" }),
     );
     const ready = [...records.values()].filter((l) => isReady(l.record, records)).map((l) => l.record.id);
-    expect(ready).toEqual([ids.a, "ffffff", "kkkkkk"]);
+    expect(ready).toEqual([ids.a, "aa005-foxtrot", "aa009-kilo"]);
   });
 
   test("ancestors run root first and terminate on bad graphs", () => {
@@ -98,30 +98,30 @@ describe("derived views", () => {
 describe("ordering", () => {
   test("priority first, then oldest created_at as an instant, then id", () => {
     const records = world(
-      rec("aaaaaa", { priority: 3 }),
-      rec("bbbbbb", { created_at: "2026-11-09T23:00:00-08:00" }), // 07:00Z on the 10th, later than the 9th below
-      rec("cccccc", { created_at: "2026-11-09T22:00:00Z" }),
-      rec("dddddd", { created_at: "2026-11-09T22:00:00Z" }),
-      rec("eeeeee", { priority: 0, created_at: "2026-11-11T00:00:00Z" }),
+      rec("aa000-alpha", { priority: 3 }),
+      rec("aa001-bravo", { created_at: "2026-11-09T23:00:00-08:00" }), // 07:00Z on the 10th, later than the 9th below
+      rec("aa002-charlie", { created_at: "2026-11-09T22:00:00Z" }),
+      rec("aa003-delta", { created_at: "2026-11-09T22:00:00Z" }),
+      rec("aa004-echo", { priority: 0, created_at: "2026-11-11T00:00:00Z" }),
     );
-    expect([...records.values()].sort(byPriority).map((l) => l.record.id)).toEqual(["eeeeee", "cccccc", "dddddd", "bbbbbb", "aaaaaa"]);
+    expect([...records.values()].sort(byPriority).map((l) => l.record.id)).toEqual(["aa004-echo", "aa002-charlie", "aa003-delta", "aa001-bravo", "aa000-alpha"]);
   });
 });
 
 describe("prefix refs", () => {
   const names = ["proj"];
-  const records = world(rec("eg473-fleet-compaction", { aliases: ["fleet"] }), rec("eg474-fleet-audit"), rec("ab120-sync-auto"), rec("k3v9qz"));
+  const records = world(rec("eg473-fleet-compaction", { aliases: ["fleet"] }), rec("eg474-fleet-audit"), rec("ab120-sync-auto"), rec("km310-ship-it"));
 
   test("resolve a unique id prefix, a unique phrase prefix, or the qualified form", () => {
     expect(resolveRef("eg473", records, names)).toEqual({ id: "eg473-fleet-compaction" });
     expect(resolveRef("proj#ab1", records, names)).toEqual({ id: "ab120-sync-auto" });
     expect(resolveRef("sync", records, names)).toEqual({ id: "ab120-sync-auto" });
-    expect(resolveRef("k3v", records, names)).toEqual({ id: "k3v9qz" });
+    expect(resolveRef("km3", records, names)).toEqual({ id: "km310-ship-it" });
   });
 
   test("exact ids and aliases win over prefixes", () => {
     expect(resolveRef("fleet", records, names)).toEqual({ id: "eg473-fleet-compaction" });
-    expect(resolveRef("k3v9qz", records, names)).toEqual({ id: "k3v9qz" });
+    expect(resolveRef("km310-ship-it", records, names)).toEqual({ id: "km310-ship-it" });
   });
 
   test("an ambiguous prefix lists the matches; short or unmatched refs are unknown", () => {
@@ -144,7 +144,7 @@ describe("lifecycle operations", () => {
 
   test("entering active requires no blockers", () => {
     const records = world(rec(ids.a), rec(ids.b, { blocked_by: [ids.a] }), rec(ids.c, { user_blocker: "need approval" }));
-    expect(refusal(applySet(target(records.get(ids.b)!.record), records, { status: "active" }))).toContain("unfinished blocker aaaaaa");
+    expect(refusal(applySet(target(records.get(ids.b)!.record), records, { status: "active" }))).toContain("unfinished blocker aa000-alpha");
     expect(refusal(applySet(target(records.get(ids.c)!.record), records, { status: "active" }))).toContain("user blocker");
     expect(ok(applySet(target(records.get(ids.b)!.record), records, { status: "active", removeBlockers: [ids.a] })).status).toBe("active");
   });
@@ -190,7 +190,7 @@ describe("lifecycle operations", () => {
     const parent = rec(ids.a);
     const records = world(parent, rec(ids.b, { parent: ids.a }), closed(ids.c));
     const none = async () => true;
-    expect(refusal(await applyClose(target(parent), records, { kind: "completed", reason: "r" }, none))).toContain("unfinished children (bbbbbb)");
+    expect(refusal(await applyClose(target(parent), records, { kind: "completed", reason: "r" }, none))).toContain("unfinished children (aa001-bravo)");
     expect(refusal(await applyClose(target(records.get(ids.b)!.record), records, { kind: "completed", reason: "  " }, none))).toContain("reason");
     expect(refusal(await applyClose(target(records.get(ids.b)!.record), records, { kind: "duplicate", reason: "r" }, none))).toContain("duplicate_of");
     expect(refusal(await applyClose(target(records.get(ids.b)!.record), records, { kind: "completed", reason: "r", duplicateOf: ids.c }, none))).toContain("duplicate_of");

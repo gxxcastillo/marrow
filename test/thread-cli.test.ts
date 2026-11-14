@@ -4,6 +4,7 @@ import path from "node:path";
 import { main } from "../src/cli";
 import { git } from "../src/git";
 import { loadThreads } from "../src/thread-graph";
+import { titleWords } from "../src/thread-id";
 import { addProjectWorktree, makeFixture, setTestIdentity, type Fixture } from "./fixtures";
 import { captureLogs } from "./helpers";
 
@@ -20,8 +21,10 @@ afterEach(() => fx.cleanup());
 
 const run = (argv: string[], cwd?: string) => captureLogs(() => main(argv, fx.marrowHome, fx.toolRoot, cwd));
 const thread = (...args: string[]) => run(["thread", ...args, "--project", "proj"]);
+// Placeholder titles such as "A" are all filler words, so they get an explicit slug.
 const created = async (...args: string[]): Promise<string> => {
-  const r = await thread("create", ...args);
+  const bare = titleWords(args[0]).length === 0 && !args.includes("--slug");
+  const r = await thread("create", ...args, ...(bare ? ["--slug", args[0].toLowerCase().replace(/[^a-z0-9]+/g, "") || "x"] : []));
   expect(r.errLines).toEqual([]);
   expect(r.code).toBe(0);
   return r.outLines[0].replace("created proj#", "");
@@ -246,12 +249,12 @@ describe("set and close", () => {
 describe("invalid records", () => {
   test("one bad record blocks every mutation with named guidance; reads stay usable but incomplete", async () => {
     const id = await created("Good");
-    await writeFile(file("badbad"), "not a record\n");
+    await writeFile(file("aa099-bad-record"), "not a record\n");
 
     for (const args of [["create", "More"], ["set", id, "--title", "X"], ["close", id, "--kind", "completed", "--reason", "r"]]) {
       const r = await thread(...args);
       expect(r.code).toBe(1);
-      expect(r.errLines.join("\n")).toContain("threads/badbad.md: ");
+      expect(r.errLines.join("\n")).toContain("threads/aa099-bad-record.md: ");
       expect(r.errLines.join("\n")).toContain("no records changed. Repair the file by hand, then retry.");
     }
     expect((await loadThreads(agents)).records.get(id)!.record.title).toBe("Good");
@@ -259,11 +262,11 @@ describe("invalid records", () => {
     const list = await thread("list");
     expect(list.code).toBe(1);
     expect(lines(list)).toEqual([`${id}  P2  open  Good`]);
-    expect(list.errLines).toEqual([expect.stringContaining("threads/badbad.md: "), "thread: incomplete — 1 invalid records"]);
+    expect(list.errLines).toEqual([expect.stringContaining("threads/aa099-bad-record.md: "), "thread: incomplete — 1 invalid records"]);
     const show = await thread("show", id);
     expect(show.code).toBe(1);
     expect(show.outLines.join("\n")).toContain("Good");
-    expect((await thread("show", "badbad")).code).toBe(1);
+    expect((await thread("show", "aa099-bad-record")).code).toBe(1);
   });
 });
 
@@ -274,11 +277,11 @@ describe("status, doctor, and sync", () => {
     expect(clean).not.toContain("invalid thread record");
     expect((await run(["doctor", "--verbose"])).outLines.join("\n")).toContain("thread records valid for 1 project worktree");
 
-    await writeFile(file("badbad"), "nope\n");
+    await writeFile(file("aa099-bad-record"), "nope\n");
     await writeFile(path.join(agents, "threads", ".tmp-aaaaaa-1-abcd1234"), "partial");
     expect((await run(["status"])).outLines.join("\n")).toContain("1 invalid thread record");
     const doctor = (await run(["doctor"])).outLines.join("\n");
-    expect(doctor).toContain("proj: threads/ has 1 invalid thread record (threads/badbad.md) and 1 leftover temp file (.tmp-aaaaaa-1-abcd1234); edit or delete them by hand");
+    expect(doctor).toContain("proj: threads/ has 1 invalid thread record (threads/aa099-bad-record.md) and 1 leftover temp file (.tmp-aaaaaa-1-abcd1234); edit or delete them by hand");
   });
 
   test("status lists user blockers on open and active threads, not deferred or closed ones", async () => {
@@ -299,14 +302,14 @@ describe("status, doctor, and sync", () => {
 
   test("sync backs up malformed records and never stages temp files or the lock", async () => {
     await created("Kept");
-    await writeFile(file("badbad"), "malformed but backed up\n");
+    await writeFile(file("aa099-bad-record"), "malformed but backed up\n");
     await writeFile(path.join(agents, "threads", ".tmp-zzzzzz-9-feedbeef"), "abandoned");
     const lock = path.join((await git(["rev-parse", "--absolute-git-dir"], agents)).stdout, "marrow-threads.lock");
     await writeFile(lock, "{}");
     const r = await run(["sync", "proj", "-m", "threads"]);
     expect(r.code).toBe(0);
     const tracked = (await git(["ls-tree", "-r", "--name-only", "HEAD"], agents)).stdout.split("\n");
-    expect(tracked).toContain("threads/badbad.md");
+    expect(tracked).toContain("threads/aa099-bad-record.md");
     expect(tracked).toContain(".gitignore");
     expect(tracked.filter((n) => n.includes(".tmp-") || n.includes("lock"))).toEqual([]);
     expect((await git(["status", "--porcelain"], agents)).stdout).toBe("");
@@ -356,7 +359,10 @@ describe("status, doctor, and sync", () => {
     expect((await jsonOf("list", "--all")).length).toBe(1);
   });
 
-  test("a title with no usable words gets a six-character id", async () => {
-    expect(await created("The of a")).toMatch(/^[0-9a-hjkmnp-tv-z]{6}$/);
+  test("a title with no usable words needs --slug", async () => {
+    const refused = await thread("create", "The of a");
+    expect(refused.code).toBe(2);
+    expect(refused.errLines.join("\n")).toContain("the title has no usable words for an id; pass --slug");
+    expect(await created("The of a", "--slug", "placeholder")).toMatch(/^[a-hjkmnp-tv-z]{2}\d{3}-placeholder$/);
   });
 });

@@ -67,8 +67,8 @@ describe("candidate ids", () => {
     expect(all).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
   });
 
-  test("other days' ids and legacy ids do not use up a digit", () => {
-    const ids = candidateIds("Fleet compaction", ["eg461-x", "eg47zz", "abcdef"], date);
+  test("other days' ids do not use up a digit", () => {
+    const ids = candidateIds("Fleet compaction", ["eg461-x", "eg481-y", "aa000-z"], date);
     expect(new Set(ids.slice(0, 10).map((id) => id[4])).size).toBe(10);
   });
 
@@ -79,8 +79,8 @@ describe("candidate ids", () => {
     expect(candidateIds("The of a", [], date, "cleanup")[0]).toMatch(/^eg47\d-cleanup$/);
   });
 
-  test("a title with no usable words falls back to six random characters", () => {
-    for (const id of candidateIds("The of a", [], date)) expect(id).toMatch(/^[0-9a-hjkmnp-tv-z]{6}$/);
+  test("a title with no usable words and no slug has no candidates", () => {
+    expect(candidateIds("The of a", [], date)).toEqual([]);
   });
 });
 
@@ -92,8 +92,8 @@ describe("slug validation", () => {
 });
 
 describe("id validation", () => {
-  test("accepts legacy and dated ids, rejects the rest", () => {
-    for (const ok of ["k3v9qz", "eg473-fleet-compaction", "aa000-x", "tq239-" + "a".repeat(41)]) expect(ID_RE.test(ok)).toBe(true);
-    for (const bad of ["eg473", "eg473-", "e1473-x", "ig473-x", "eg47-x", "EG473-x", "eg473-fleet_x", "eg473-" + "a".repeat(43), "k3v9q", "k3v9qzz"]) expect(ID_RE.test(bad)).toBe(false);
+  test("accepts dated ids only", () => {
+    for (const ok of ["eg473-ship-it", "eg473-fleet-compaction", "aa000-x", "tq239-" + "a".repeat(41)]) expect(ID_RE.test(ok)).toBe(true);
+    for (const bad of ["eg473", "eg473-", "e1473-x", "ig473-x", "eg47-x", "EG473-x", "eg473-fleet_x", "eg473-" + "a".repeat(43), "k3v9qz", "k3v9qzz"]) expect(ID_RE.test(bad)).toBe(false);
   });
 });

@@ -27,10 +27,9 @@ export interface ThreadRecord {
   extra: Record<string, unknown>; // unknown top-level keys, preserved on rewrite
 }
 
-// Six random Crockford characters, or `<LL><NN><R>-<phrase>` (src/thread-id.ts), at most 48 characters.
-export const ID_RE = /^(?=.{6,48}$)(?:[0-9a-hjkmnp-tv-z]{6}|[a-hjkmnp-tv-z]{2}[0-9]{3}(?:-[a-z0-9]+)+)$/;
+// `<LL><NN><R>-<phrase>` (src/thread-id.ts), at most 48 characters.
+export const ID_RE = /^(?=.{7,48}$)[a-hjkmnp-tv-z]{2}[0-9]{3}(?:-[a-z0-9]+)+$/;
 export const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 // RFC 3339 to the second, with `Z` or a numeric offset. New records carry the
 // writer's local offset so the date reads as the author's own day.
 const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/;
@@ -38,11 +37,6 @@ const KNOWN_KEYS = [
   "schema", "id", "title", "status", "priority", "parent", "blocked_by",
   "user_blocker", "aliases", "resolution", "verification", "created_at",
 ];
-
-export function newId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(6));
-  return Array.from(bytes, (byte) => ID_ALPHABET[byte & 31]).join("");
-}
 
 export function localTimestamp(date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");

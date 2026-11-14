@@ -171,9 +171,8 @@ An id is `<LL><NN><R>-<phrase>`, for example `eg473-fleet-compaction`:
   and may no longer match the title. `marrow thread create --slug <words>` sets the phrase
   directly: one to four lowercase words joined by hyphens, at most 32 characters, used as
   written.
-- A title with no usable words gets six random Crockford characters (`0-9` and `a-z`
-  without `i`, `l`, `o`, `u`) and no phrase. The six-character form is also the form of
-  ids created before the dated form.
+- A title with no usable words (for example one made only of the skipped words) needs
+  `--slug`; `create` refuses it otherwise.
 
 Ids sort in creation-day order within a century. Within one day they sort by `R`, so
 `created_at` decides the order of threads created the same day. Ids are at most 48
@@ -213,7 +212,7 @@ type, or has an `id` that differs from its file name.
 | Field          | Type and rule                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `schema`       | integer `1`                                                                                                        |
-| `id`           | the file name without `.md`: six Crockford characters, or `<LL><NN><R>-<phrase>` as described under File          |
+| `id`           | the file name without `.md`, in the form `<LL><NN><R>-<phrase>` described under File                               |
 | `title`        | required one-line string, at most 200 characters                                                                   |
 | `status`       | `open`, `active`, `deferred`, or `closed`; default `open`                                                          |
 | `priority`     | integer 0 to 4, lower first; default `2`                                                                           |

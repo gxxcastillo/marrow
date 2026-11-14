@@ -762,7 +762,7 @@ the last two repeat. The body is a single `Context` heading. It prints
 `created <project>#<id>` to stdout. The id is built as `../CONVENTION.md` → Threads
 describes. `--slug <words>` sets the id's phrase instead of taking it from the title; a
 value that is not one to four lowercase words joined by hyphens, at most 32 characters, is
-a usage error (`2`). A new record that would create a cycle, an unknown or
+a usage error (`2`), as is a title with no usable words when `--slug` is absent. A new record that would create a cycle, an unknown or
 self reference, or an alias conflict is refused.
 
 **`show`** prints the record's metadata, its body, the ancestor chain from the root,

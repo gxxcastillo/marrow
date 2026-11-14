@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { parseStrictJson } from "../src/thread-json";
-import { localTimestamp, newId, parseThread, serializeThread } from "../src/thread-record";
+import { localTimestamp, parseThread, serializeThread } from "../src/thread-record";
 
 const BASE = {
-  schema: 1, id: "k3v9qz", title: "Ship it", status: "open", priority: 2, parent: null,
+  schema: 1, id: "eg473-ship-it", title: "Ship it", status: "open", priority: 2, parent: null,
   blocked_by: [], user_blocker: null, aliases: [], resolution: null, verification: null,
   created_at: "2026-11-09T21:00:00Z",
 };
 const file = (meta: Record<string, unknown>, body = "Body.\n") => `\`\`\`json\n${JSON.stringify(meta, null, 2)}\n\`\`\`\n\n${body}`;
-const parse = (meta: Record<string, unknown>, id = "k3v9qz") => parseThread(id, file(meta));
+const parse = (meta: Record<string, unknown>, id = "eg473-ship-it") => parseThread(id, file(meta));
 const errorOf = (meta: Record<string, unknown>) => {
   const r = parse(meta);
   return r.ok ? null : r.error;
@@ -17,7 +17,7 @@ const errorOf = (meta: Record<string, unknown>) => {
 describe("thread record", () => {
   test("round-trips byte for byte in canonical form", () => {
     const text = file(BASE, "## Context\n\nline\n");
-    const r = parseThread("k3v9qz", text);
+    const r = parseThread("eg473-ship-it", text);
     expect(r.ok).toBe(true);
     if (r.ok) expect(serializeThread(r.record, r.body)).toBe(text);
   });
@@ -36,20 +36,20 @@ describe("thread record", () => {
     const out = serializeThread(r.record, r.body);
     expect(out.indexOf('"alpha"')).toBeGreaterThan(out.indexOf('"created_at"'));
     expect(out.indexOf('"alpha"')).toBeLessThan(out.indexOf('"zeta"'));
-    const again = parseThread("k3v9qz", out);
+    const again = parseThread("eg473-ship-it", out);
     expect(again.ok && again.record.extra).toEqual({ zeta: 1, alpha: { b: 2, a: 1 } });
   });
 
   test("sorts relationship and alias arrays on rewrite", () => {
-    const r = parse({ ...BASE, blocked_by: ["m0m0m0", "a1a1a1"], aliases: ["zz", "aa"] });
+    const r = parse({ ...BASE, blocked_by: ["aa102-second", "aa101-first"], aliases: ["zz", "aa"] });
     if (!r.ok) throw new Error(r.error);
-    expect(r.record.blocked_by).toEqual(["a1a1a1", "m0m0m0"]);
+    expect(r.record.blocked_by).toEqual(["aa101-first", "aa102-second"]);
     expect(r.record.aliases).toEqual(["aa", "zz"]);
   });
 
   test("rejects a future schema, a wrong id, and bad field types", () => {
     expect(errorOf({ ...BASE, schema: 2 })).toContain("unsupported schema");
-    expect(parse(BASE, "aaaaaa")).toMatchObject({ ok: false, error: expect.stringContaining("does not match the file name") });
+    expect(parse(BASE, "aa000-alpha")).toMatchObject({ ok: false, error: expect.stringContaining("does not match the file name") });
     expect(errorOf({ ...BASE, id: "ILOU00" })).toContain("id must be");
     expect(errorOf({ ...BASE, title: "two\nlines" })).toContain("one line");
     expect(errorOf({ ...BASE, title: "" })).toContain("title");
@@ -59,7 +59,7 @@ describe("thread record", () => {
     expect(errorOf({ ...BASE, created_at: "2026-11-09T21:00:00" })).toContain("created_at");
     expect(errorOf({ ...BASE, created_at: "2026-11-09T21:00:00-0800" })).toContain("created_at");
     expect(errorOf({ ...BASE, aliases: ["Bad Alias"] })).toContain("alias");
-    expect(errorOf({ ...BASE, blocked_by: ["a1a1a1", "a1a1a1"] })).toContain("duplicate");
+    expect(errorOf({ ...BASE, blocked_by: ["aa101-first", "aa101-first"] })).toContain("duplicate");
   });
 
   test("enforces resolution and verification invariants", () => {
@@ -69,7 +69,7 @@ describe("thread record", () => {
     expect(errorOf({ ...BASE, resolution: { kind: "completed", reason: "x" } })).toContain("resolution");
     expect(errorOf({ ...closed, resolution: { kind: "completed", reason: " " } })).toContain("reason");
     expect(errorOf({ ...closed, resolution: { kind: "duplicate", reason: "x" } })).toContain("duplicate_of");
-    expect(errorOf({ ...closed, resolution: { kind: "completed", reason: "x", duplicate_of: "a1a1a1" } })).toContain("duplicate_of");
+    expect(errorOf({ ...closed, resolution: { kind: "completed", reason: "x", duplicate_of: "aa101-first" } })).toContain("duplicate_of");
     expect(errorOf({ ...closed, resolution: { kind: "bogus", reason: "x" } })).toContain("kind");
     expect(errorOf({ ...BASE, verification: { command: "bun test" } })).toContain("verification");
     expect(errorOf({ ...closed, verification: { commit: "XYZ" } })).toContain("commit");
@@ -77,10 +77,10 @@ describe("thread record", () => {
   });
 
   test("rejects framing errors", () => {
-    expect(parseThread("k3v9qz", "# no block\n")).toMatchObject({ ok: false });
-    expect(parseThread("k3v9qz", " ```json\n{}\n```\n")).toMatchObject({ ok: false });
-    expect(parseThread("k3v9qz", "```json\n{}\n")).toMatchObject({ ok: false, error: expect.stringContaining("closing") });
-    expect(parseThread("k3v9qz", "```json\n{nope}\n```\n\nbody")).toMatchObject({ ok: false, error: expect.stringContaining("not valid JSON") });
+    expect(parseThread("eg473-ship-it", "# no block\n")).toMatchObject({ ok: false });
+    expect(parseThread("eg473-ship-it", " ```json\n{}\n```\n")).toMatchObject({ ok: false });
+    expect(parseThread("eg473-ship-it", "```json\n{}\n")).toMatchObject({ ok: false, error: expect.stringContaining("closing") });
+    expect(parseThread("eg473-ship-it", "```json\n{nope}\n```\n\nbody")).toMatchObject({ ok: false, error: expect.stringContaining("not valid JSON") });
   });
 
   test("rejects duplicate keys at any depth", () => {
@@ -91,12 +91,8 @@ describe("thread record", () => {
   });
 
   test("keeps the body verbatim, including leading blank lines past the separator", () => {
-    const r = parseThread("k3v9qz", file(BASE, "\n\nindented start\n"));
+    const r = parseThread("eg473-ship-it", file(BASE, "\n\nindented start\n"));
     expect(r.ok && r.body).toBe("\n\nindented start\n");
-  });
-
-  test("ids are six Crockford base32 characters", () => {
-    for (let i = 0; i < 200; i++) expect(newId()).toMatch(/^[0-9a-hjkmnp-tv-z]{6}$/);
   });
 });
 
