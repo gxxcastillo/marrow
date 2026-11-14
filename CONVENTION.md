@@ -135,6 +135,62 @@ type it does not have.
   already says `plan`, so a `-plan` suffix only stutters. Files that already carry one are
   fine and need no rename.
 
+### What each file is for
+
+Each entry gives the purpose, the uses it supports, and how it is read and written.
+
+- `README.md` — tells a reader where to start and where to look for a particular need.
+  Orients a new agent, names the current resumption record, and routes to an active
+  workstream, evidence, guidance, or project authority. Short pointers, each with the
+  reason to follow it. Read first. Work status stays with its owner; the README does not
+  copy a queue or an implementation ledger. New seeds are titled
+  `<project> — working memory`; existing titles are kept.
+- `current-state.md` — gives a new session enough context to continue correctly. Supports
+  resuming after an interruption, finding recently landed work, and seeing a blocking
+  decision, outstanding verification, current limits, and the next action. Holds the
+  required `As of` stamp, short current facts, relevant commits, and links to whoever owns
+  the detail. Read at startup and check against actual repository state. Distinguish
+  implemented, committed, pushed, deployed, and verified. An unrun check is recorded as
+  unrun. It is not a project manual.
+- `deferred-items.md` — separates forgotten work from deliberate deferral. Supports
+  knowing when a limitation matters and reconsidering an option when its stated trigger
+  occurs. Each item has the current reason, the impact, a revisit condition where one
+  exists, and a pointer to supporting context. Do not invent a deadline or a trigger. Read
+  when prioritizing related work or meeting the same limitation. Work a thread or tracker
+  already owns is not tracked a second time here.
+- `agent-notes.md` — private agent-facing preferences and procedures that apply across
+  tasks, inside the project's shared rules. Supports applying a maintainer's collaboration
+  preferences, avoiding a known operational trap, and following a recurring local
+  procedure. Actionable guidance with enough context to apply it, linking to shared rules
+  instead of copying them. Read when orienting and before the operation it governs. Task
+  status and one-off execution logs go elsewhere.
+- `plans/<slug>.md` — coordinates substantial unfinished work: status, next step,
+  dependencies, discovered work, and decisions still needed from the user. Supports
+  resuming a multi-session effort, coordinating prerequisites, and holding an unscheduled
+  or blocked proposal without treating it as approved implementation. Holds pointers to
+  the authority for the work, current progress, remaining work, and the blocked-on-you
+  line when it applies. Link to the stateless design, work breakdown, and acceptance
+  criteria in their designated source. Mark an option no one has accepted as a proposal.
+  When the project uses threads, the thread owns lifecycle, priority, blockers, next
+  action, and resolution; a companion plan links to it and does not repeat those fields.
+- `threads/<id>.md` — owns one coherent outcome: its next action, relationships, and
+  resolution. See Threads.
+- `research/<slug>.md` — records how an investigation generated evidence and what it
+  found. Supports running a spike, survey, pilot, or experiment; comparing candidates;
+  recording failed or inconclusive attempts; and showing why a promising approach should
+  not be repeated under the same conditions. Holds the question, method, source and input
+  versions, relevant code and configuration, findings, limits, and links to evidence.
+  Observed results are kept apart from interpretation. An investigation can end with no
+  recommendation. It is read when the question, its inputs, or a dependent decision comes
+  up again. A finding becomes a shared requirement only through an accepted decision.
+- `analysis/<slug>.md` — explains an assessment, recommendation, or reconciliation and
+  its basis. Supports auditing a codebase, reviewing options, explaining a rejected
+  approach, reconciling contradictory evidence, assessing readiness, and keeping a dated
+  review that still serves an identified audience. Holds the question and scope, evidence
+  links, the snapshot date and versions, reasoning, conclusion, uncertainty, and
+  implications. A recommendation is not an accepted decision, and the record says which it
+  is. Read when making or revisiting that decision, not at every session start.
+
 ### Threads
 
 A thread is one coherent outcome with its immediate context, next action, lifecycle,
