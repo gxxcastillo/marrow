@@ -26,8 +26,9 @@ export interface ThreadRecord {
   extra: Record<string, unknown>; // unknown top-level keys, preserved on rewrite
 }
 
-// `<LL><N><RR>-<phrase>` (src/thread-id.ts), at most 48 characters. The five-character prefix
-// is the thread's identity: unique in a project and fixed at creation. The phrase can be renamed.
+// `<LL><N><RR>-<phrase>` (src/thread-id.ts), at most 48 characters. The full id is the
+// thread's identity. Its five-character prefix is kept unique where possible but may be shared.
+// The phrase can be renamed.
 export const PREFIX_RE = /^[a-hjkmnp-tv-z]{2}[0-9]{3}$/;
 export const ID_RE = /^(?=.{7,48}$)[a-hjkmnp-tv-z]{2}[0-9]{3}(?:-[a-z0-9]+)+$/;
 export const prefixOf = (id: string): string => id.slice(0, 5);

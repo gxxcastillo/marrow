@@ -3,8 +3,8 @@
 //   <LL><N><RR>-<phrase>   e.g. kt237-fleet-compaction
 //
 // LL and N spell the creation day as a day count within a ten-year cycle (LL = count / 10 in the
-// 22 Crockford letters, N = count mod 10). RR is two random digits. The five-character prefix is
-// the thread's identity and is unique in a project. The phrase is the first words of the title;
+// 22 Crockford letters, N = count mod 10). RR is two random digits. The full id is the
+// thread's identity; the five-character prefix is kept unique where possible but may be shared. The phrase is the first words of the title;
 // it can be renamed later. `--slug` sets it directly.
 
 const LETTERS = "abcdefghjkmnpqrstvwxyz";
