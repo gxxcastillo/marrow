@@ -142,6 +142,7 @@ export async function statusCommand(marrowHome: string): Promise<number> {
     }
     const threads = await threadHealth(wt.path);
     if (threads.invalid.length > 0) signals.push(countLabel(threads.invalid.length, "invalid thread record"));
+    if (threads.stale.length > 0) signals.push(countLabel(threads.stale.length, "thread record") + " naming a renamed thread by its old phrase");
     for (const line of await blockedOnYouLines(wt.path)) blockers.push({ project: wt.branch, line });
     for (const b of threads.userBlockers) blockers.push({ project: `${wt.branch}#${b.id}`, line: b.text });
     if (dirty > 0) dirtyTotal++;
