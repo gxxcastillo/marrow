@@ -278,8 +278,10 @@ describe("status, doctor, and sync", () => {
     await rm(file(a));
     const doctor = (await run(["doctor"])).outLines.join("\n");
     expect(doctor).toContain(`proj: threads/ has 1 record naming a renamed thread by its old phrase (threads/${b}.md); run \`marrow thread tidy\``);
+    expect((await run(["status"])).outLines.join("\n")).toContain("1 thread record naming a renamed thread by its old phrase");
     await thread("tidy");
     expect((await run(["doctor"])).outLines.join("\n")).not.toContain("old phrase");
+    expect((await run(["status"])).outLines.join("\n")).not.toContain("old phrase");
   });
 
   test("status and doctor name invalid records and leftover temp files; clean projects pass", async () => {

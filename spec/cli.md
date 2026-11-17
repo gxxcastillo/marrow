@@ -178,7 +178,7 @@ home directory and shortened from the left when needed. `KEY` is the stable proj
 identity. `STATUS` combines local changes and sync state. Examples are `clean, synced`,
 `1 uncommitted change, synced`, and `clean, 1 commit to push`. It appends memory signals
 when present: `stale (parent 2 commits past stamp)`, `stale (parent distance from stamp
-unmeasurable)`, `large current-state.md (418 lines)`, or `heavy worktree (5.6M)`, or `2 invalid thread records` (see [`thread`](#thread)).
+unmeasurable)`, `large current-state.md (418 lines)`, or `heavy worktree (5.6M)`, `2 invalid thread records`, or `1 thread record naming a renamed thread by its old phrase` (see [`thread`](#thread)).
 
 `LAST COMMIT` prints the branch's current commit date and subject. It is shortened so one
 long subject does not dominate the table, but never below a floor that preserves part of
@@ -919,11 +919,12 @@ and name each invalid record on stderr as `threads/<id>.md: <problem>`, then end
 complete when a record was skipped. `show` of an unknown or invalid target exits `1`.
 
 **Status and doctor.** `status` appends a `<n> invalid thread records` signal to a
-project's `STATUS` when `threads/` contains any. `doctor` adds one `WARN` check per
+project's `STATUS` when `threads/` contains any, and a `<n> thread records naming a renamed
+thread by its old phrase` signal when records refer to a renamed thread by its old phrase. `doctor` adds one `WARN` check per
 project naming invalid records and leftover reserved temp files (`threads/.tmp-*`), with
 the repair stated as editing or deleting them by hand. It adds a second `WARN` naming
 records that refer to a renamed thread by its old phrase, with `marrow thread tidy` as the
-repair. `status` does not signal stale references. A project with no `threads/`
+repair. A project with no `threads/`
 directory is neither flagged nor required to have one. Neither command validates
 anything beyond record structure and graph rules.
 

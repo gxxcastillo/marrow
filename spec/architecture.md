@@ -131,6 +131,7 @@ marrow/
 │   ├── thread-project.ts    # --project / cwd project selection for thread
 │   ├── thread-view.ts       # text and JSON renderings of threads
 │   ├── vault.ts             # vault initialization and landing branch
+│   ├── vault-identity.ts    # git author/committer identity check in the vault
 │   ├── version-ledger.ts    # .agents/README.md frontmatter version ledger
 │   └── commands/
 │       ├── init.ts, publish.ts, status.ts, sync.ts, attach.ts, refresh.ts

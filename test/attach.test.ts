@@ -641,6 +641,7 @@ describe("attach", () => {
       expect(readme).toContain("freshproj");
       expect(readme).toContain("## Marrow");
       expect(readme).toContain("## Scope");
+      expect(readme).not.toContain("## Ownership");
       expect(readme).toContain("remain authoritative for accepted requirements");
       expect(readLedgerEntry(readme, "persistence-block")).toBe(await templateVersion(fx.toolRoot, "persistence-block.md"));
 
