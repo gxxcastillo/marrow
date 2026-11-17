@@ -640,7 +640,7 @@ describe("attach", () => {
       const readme = await readFile(path.join(agentsPath, "README.md"), "utf8");
       expect(readme).toContain("freshproj");
       expect(readme).toContain("## Marrow");
-      expect(readme).toContain("## Ownership");
+      expect(readme).toContain("## Scope");
       expect(readme).toContain("remain authoritative for accepted requirements");
       expect(readLedgerEntry(readme, "persistence-block")).toBe(await templateVersion(fx.toolRoot, "persistence-block.md"));
 

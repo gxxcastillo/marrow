@@ -220,6 +220,47 @@ describe("refresh", () => {
     expect(readmeContent).toContain("# alpha — working memory");
   });
 
+  test("keeps a custom README's prose and its `## Ownership` heading verbatim through attach and a block refresh", async () => {
+    const alpha = await makeProjectRepo(fx, "alpha", "ignored");
+    const readmePath = path.join(alpha, ".agents", "README.md");
+    const custom = [
+      "# alpha — hand-written memory guide",
+      "",
+      "Custom intro prose that marrow did not write.",
+      "",
+      "## Ownership",
+      "",
+      "Distinct ownership text: the alpha team keeps the roadmap here.",
+      "",
+    ].join("\n");
+    await writeFile(readmePath, custom);
+
+    await captureLogs(() => attachCommand(alpha, {}, fx.marrowHome, fx.toolRoot));
+    const attached = await readFile(readmePath, "utf8");
+    expect(attached).toContain(custom);
+
+    // Drift the managed block's wording (the heading and identifying sentence stay
+    // recognizable), then add the user's own section after it so refresh has content
+    // on both sides of the block to leave alone.
+    const trailing = "## Footnotes\n\nCustom trailing prose.\n";
+    const drifted = attached.replace("It has its own complete git history", "It has its own full git history");
+    expect(drifted).not.toBe(attached);
+    await writeFile(readmePath, `${drifted.trimEnd()}\n\n${trailing}`);
+
+    const { code, outLines } = await captureLogs(() => refreshCommand(["alpha"], {}, fx.marrowHome, fx.toolRoot));
+    expect(code).toBe(0);
+    expect(outLines.join("\n")).toContain("working memory block updated");
+
+    const refreshed = await readFile(readmePath, "utf8");
+    expect(refreshed).toContain(custom);
+    expect(refreshed).toContain(trailing);
+    expect(refreshed).toContain("## Ownership\n\nDistinct ownership text: the alpha team keeps the roadmap here.");
+    expect(refreshed).not.toContain("## Scope");
+    expect(refreshed.match(/^## Marrow$/gm)).toHaveLength(1);
+    expect(refreshed).not.toContain("full git history");
+    expect(refreshed).toContain("It has its own complete git history");
+  });
+
   test("errors on a deleted project directory named explicitly", async () => {
     const alpha = await makeProjectRepo(fx, "alpha", "ignored");
     await captureLogs(() => attachCommand(alpha, {}, fx.marrowHome, fx.toolRoot));

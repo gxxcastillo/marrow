@@ -3,9 +3,9 @@
 Private working memory for {{project}}. Start with `current-state.md`.
 Structure and maintenance rules: `marrow convention` (canonical).
 
-## Ownership
+## Scope
 
-This directory owns private working history, progress, plan lifecycle, investigations,
+This directory holds private working history, progress, plan lifecycle, investigations,
 deferred work, working decisions, and resumption context. The project's designated shared
 sources remain authoritative for accepted requirements, contracts, intended behavior,
 architecture, operational rules, and team policy.
