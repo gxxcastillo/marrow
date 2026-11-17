@@ -100,6 +100,8 @@ async function set({ values: v, positionals }: Parsed, ctx: Context): Promise<nu
     userBlocker: v["no-user-blocker"] ? null : str(v, "user-blocker"),
   };
   const result = await updateThread({ agentsPath: o.p.agentsPath }, id, (t, records) => applySet(t, records, change), { expect: str(v, "expect") });
+  // A store refusal with code 2 is a usage error: report it with the verb's usage line.
+  if (!result.ok && result.code === 2) return usageError("set", result.messages.join("\n"));
   return finish(result, `updated ${o.p.key}#${id}`);
 }
 

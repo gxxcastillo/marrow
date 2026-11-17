@@ -828,12 +828,15 @@ prints `No threads.`. There is no stored index or cache; every read parses the f
 | user blocker   | `--user-blocker <text>` or `--no-user-blocker`                           |
 
 `set` prints `updated <project>#<id>` and `close` prints `closed <project>#<id>`, both to
-stdout. A clearing option together with its setting counterpart is a usage error (`2`). Removing a
-blocker the thread does not have is refused, to catch typos; adding one it
-already has changes nothing. `set
---status open` on a `closed` thread reopens it and clears `resolution` and
-`verification`; `set --status active` or `deferred` on a `closed` thread is refused.
-Entering `active` with an unfinished blocker or a `user_blocker` is refused. Every
+stdout. A clearing option together with its setting counterpart is a usage error (`2`). Blocker
+edits compare resolved full ids, so a prefix and a full id name the same blocker. Naming one
+thread in both `--add-blocker` and `--remove-blocker` is a usage error (`2`), whether or not it
+is a current blocker and in either flag order. Nothing is written. An unknown or ambiguous ref
+exits `1`. A prefix and the full id of one thread repeated within one option count once.
+Removing a blocker the thread does not have is refused (`1`), to catch typos. Adding one it
+already has changes nothing. `set --status open` on a `closed` thread reopens it and clears
+`resolution` and `verification`. `set --status active` or `deferred` on a `closed` thread is
+refused. Entering `active` with an unfinished blocker or a `user_blocker` is refused. Every
 relationship edit and every reopen re-runs the cycle and wait-graph checks.
 
 **`close`** sets `status: closed`. `--kind` is `completed`, `declined`, `duplicate`,

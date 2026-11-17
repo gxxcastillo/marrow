@@ -30,6 +30,7 @@ const created = async (...args: string[]): Promise<string> => {
   return r.outLines[0].replace("created proj#", "");
 };
 const lines = (r: { outLines: string[] }): string[] => r.outLines.join("\n").split("\n").filter(Boolean);
+const prefixOf = (id: string): string => id.slice(0, 5);
 const file = (id: string) => path.join(agents, "threads", `${id}.md`);
 const jsonOf = async (...args: string[]) => JSON.parse((await thread(...args, "--json")).outLines.join("\n"));
 
@@ -80,6 +81,7 @@ describe("thread dispatch", () => {
     const r = await thread("set", id, "--status", "closed");
     expect(r.code).toBe(2);
     expect(r.errLines.join("\n")).toContain("marrow thread close");
+    expect(r.errLines.join("\n")).toContain("usage: marrow thread set <ref>");
   });
 
   test("existing commands keep their help and error contracts", async () => {
@@ -184,6 +186,60 @@ describe("set and close", () => {
     expect((await thread("set", b, "--no-parent", "--no-user-blocker", "--remove-blocker", c)).code).toBe(0);
     expect((await jsonOf("show", b)).record).toMatchObject({ parent: null, blocked_by: [], user_blocker: null });
     expect((await thread("set", b, "--remove-blocker", c)).code).toBe(1);
+  });
+
+  test("one set naming a thread to add and to remove is a usage error in either flag order", async () => {
+    const a = await created("A");
+    const b = await created("B");
+    const c = await created("C");
+    expect((await thread("set", b, "--add-blocker", a)).code).toBe(0);
+    const before = async () => [await readFile(file(a), "utf8"), await readFile(file(b), "utf8"), await readFile(file(c), "utf8")];
+    const snapshot = await before();
+    const cases = [
+      // present blocker, absent blocker, then each mix of prefix and full-id spelling
+      ["--add-blocker", a, "--remove-blocker", a], ["--remove-blocker", a, "--add-blocker", a],
+      ["--add-blocker", c, "--remove-blocker", c], ["--remove-blocker", c, "--add-blocker", c],
+      ["--add-blocker", prefixOf(a), "--remove-blocker", a], ["--remove-blocker", a, "--add-blocker", prefixOf(a)],
+      ["--add-blocker", a, "--remove-blocker", prefixOf(a)], ["--remove-blocker", prefixOf(c), "--add-blocker", c],
+    ];
+    for (const flags of cases) {
+      const r = await thread("set", b, ...flags);
+      expect(r.code).toBe(2);
+      expect(r.outLines).toEqual([]);
+      expect(r.errLines.join("\n")).toContain("conflict");
+      expect(r.errLines.join("\n")).toContain("usage: marrow thread set <ref>");
+      expect(await before()).toEqual(snapshot);
+    }
+  });
+
+  test("unknown and ambiguous blocker refs exit 1, not 2, and change nothing", async () => {
+    const a = await created("A");
+    const b = await created("B");
+    await created("Fix stale one");
+    await created("Fix stale two");
+    const snapshot = await readFile(file(b), "utf8");
+    for (const ref of ["zz999", "fix-stale"]) {
+      for (const flags of [["--add-blocker", a, "--remove-blocker", ref], ["--remove-blocker", ref, "--add-blocker", ref]]) {
+        const r = await thread("set", b, ...flags);
+        expect({ ref, code: r.code }).toEqual({ ref, code: 1 });
+        expect(r.errLines.join("\n")).toMatch(/unknown thread|ambiguous ref/);
+      }
+    }
+    expect(await readFile(file(b), "utf8")).toBe(snapshot);
+  });
+
+  test("repeated blocker options act once; an absent removal still exits 1", async () => {
+    const a = await created("A");
+    const b = await created("B");
+    const c = await created("C");
+    expect((await thread("set", c, "--add-blocker", a, "--add-blocker", prefixOf(a), "--add-blocker", b, "--add-blocker", b)).code).toBe(0);
+    expect((await jsonOf("show", c)).record.blocked_by).toEqual([a, b].sort());
+    expect((await thread("set", c, "--add-blocker", a)).code).toBe(0);
+    expect((await thread("set", c, "--remove-blocker", a, "--remove-blocker", prefixOf(a))).code).toBe(0);
+    expect((await jsonOf("show", c)).record.blocked_by).toEqual([b]);
+    expect((await thread("set", c, "--remove-blocker", a)).code).toBe(1);
+    expect((await thread("set", c, "--add-blocker", a, "--remove-blocker", b)).code).toBe(0);
+    expect((await jsonOf("show", c)).record.blocked_by).toEqual([a]);
   });
 
   test("set with no field option is a usage error", async () => {

@@ -195,6 +195,33 @@ describe("lifecycle operations", () => {
     expect(refusal(applySet(target(records.get(ids.a)!.record), records, { removeBlockers: [ids.b] }))).toContain("not in blocked_by");
   });
 
+  test("adding and removing the same thread is a usage error, present or absent", () => {
+    const records = world(rec(ids.a), rec(ids.b, { blocked_by: [ids.a] }), rec(ids.c));
+    const b = target(records.get(ids.b)!.record);
+    const conflict = { ok: false, refusal: { code: 2, message: expect.stringContaining(`conflict for ${ids.a}`) } };
+    expect(applySet(b, records, { addBlockers: [ids.a], removeBlockers: [ids.a] })).toMatchObject(conflict);
+    const absent = target(records.get(ids.c)!.record);
+    expect(applySet(absent, records, { addBlockers: [ids.a], removeBlockers: [ids.a] })).toMatchObject(conflict);
+    // The overlap wins over a removal that would also fail, and over a mixed-in valid edit.
+    expect(applySet(absent, records, { addBlockers: [ids.a, ids.b], removeBlockers: [ids.a, ids.b] })).toMatchObject({ ok: false, refusal: { code: 2 } });
+    expect(applySet(b, records, { title: "New", addBlockers: [ids.c, ids.a], removeBlockers: [ids.a] })).toMatchObject({ ok: false, refusal: { code: 2 } });
+  });
+
+  test("repeated additions and removals act once; adding a present blocker is a no-op", () => {
+    const records = world(rec(ids.a), rec(ids.b, { blocked_by: [ids.a] }), rec(ids.c));
+    const b = target(records.get(ids.b)!.record);
+    expect(ok(applySet(b, records, { addBlockers: [ids.c, ids.c, ids.a] })).blocked_by).toEqual([ids.a, ids.c]);
+    expect(ok(applySet(b, records, { removeBlockers: [ids.a, ids.a] })).blocked_by).toEqual([]);
+    expect(refusal(applySet(b, records, { removeBlockers: [ids.c, ids.c] }))).toContain(`${ids.c} is not in blocked_by`);
+    expect(applySet(b, records, { removeBlockers: [ids.c] })).toMatchObject({ ok: false, refusal: { code: 1 } });
+  });
+
+  test("disjoint add and remove lists give the sorted blocker list", () => {
+    const records = world(rec(ids.a), rec(ids.b), rec(ids.c), rec(ids.d, { blocked_by: [ids.b, ids.a] }));
+    const d = target(records.get(ids.d)!.record);
+    expect(ok(applySet(d, records, { addBlockers: [ids.c], removeBlockers: [ids.a] })).blocked_by).toEqual([ids.b, ids.c]);
+  });
+
   test("reopen clears resolution and verification; closed cannot go active", () => {
     const done = closed(ids.a, { verification: { command: "bun test" } });
     const records = world(done);

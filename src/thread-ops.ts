@@ -35,14 +35,22 @@ export interface SetChange {
   userBlocker?: string | null; // null clears
 }
 
-function editList(current: string[], add: string[] = [], remove: string[] = [], what: string): string[] | string {
-  const set = new Set(current);
-  for (const item of remove) {
-    if (!set.has(item)) return `${item} is not in ${what}`;
-    set.delete(item);
+// Pure over resolved full ids. Repeats within a list count once. A thread named in both
+// lists is a usage error (code 2) whether or not it is a blocker; order never decides.
+function editBlockers(current: string[], add: string[] = [], remove: string[] = []): string[] | Refusal {
+  const adding = new Set(add);
+  const removing = new Set(remove);
+  const both = [...adding].filter((id) => removing.has(id)).sort();
+  if (both.length > 0) {
+    return { code: 2, message: `--add-blocker and --remove-blocker conflict for ${both.join(", ")}` };
   }
-  for (const item of add) set.add(item);
-  return [...set];
+  const next = new Set(current);
+  for (const id of removing) {
+    if (!next.has(id)) return { code: 1, message: `${id} is not in blocked_by` };
+    next.delete(id);
+  }
+  for (const id of adding) next.add(id);
+  return [...next];
 }
 
 export function applySet(target: Loaded, records: Records, change: SetChange): OpResult {
@@ -53,8 +61,8 @@ export function applySet(target: Loaded, records: Records, change: SetChange): O
   if (change.parent !== undefined) obj.parent = change.parent;
   if (change.userBlocker !== undefined) obj.user_blocker = change.userBlocker;
 
-  const blockers = editList(r.blocked_by, change.addBlockers, change.removeBlockers, "blocked_by");
-  if (typeof blockers === "string") return refuse(blockers);
+  const blockers = editBlockers(r.blocked_by, change.addBlockers, change.removeBlockers);
+  if (!Array.isArray(blockers)) return { ok: false, refusal: blockers };
   obj.blocked_by = blockers;
 
   if (change.status === "closed") return refuse("use `marrow thread close` to close a thread", 2);
