@@ -2,7 +2,7 @@
 // files directly, so a project can hold records while `.gitignore` has no ignore rule yet.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { serializeThread, tryRecord } from "../src/thread-record";
+import { CANONICAL_FRAMING, serializeThread, tryRecord } from "../src/thread-record";
 
 export interface Seed {
   parent?: string | null;
@@ -22,7 +22,7 @@ export async function seedThread(agents: string, id: string, title = id, seed: S
   if (!built.ok) throw new Error(built.error);
   const file = path.join(agents, "threads", `${id}.md`);
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, serializeThread(built.record, "## Context\n"));
+  await writeFile(file, serializeThread(built.record, "## Context\n", CANONICAL_FRAMING));
   return file;
 }
 

@@ -10,7 +10,7 @@ function rec(id: string, over: Record<string, unknown> = {}): ThreadRecord {
   return recordFromObject({ schema: 1, id, title: `thread ${id}`, created_at: "2026-11-09T21:00:00Z", ...over });
 }
 function world(...list: ThreadRecord[]): Records {
-  return new Map(list.map((record) => [record.id, { record, body: "", hash: "h" }]));
+  return new Map(list.map((record) => [record.id, { record, body: "", framing: "\n\n", hash: "h" }]));
 }
 const closed = (id: string, over: Record<string, unknown> = {}) =>
   rec(id, { status: "closed", resolution: { kind: "completed", reason: "done" }, ...over });
@@ -166,7 +166,7 @@ describe("prefix refs", () => {
 });
 
 describe("lifecycle operations", () => {
-  const target = (r: ThreadRecord) => ({ record: r, body: "body\n", hash: "h" });
+  const target = (r: ThreadRecord) => ({ record: r, body: "body\n", framing: "\n\n", hash: "h" });
 
   test("create defaults and validates", () => {
     const r = ok(applyCreate(ids.a, { title: "New" }));

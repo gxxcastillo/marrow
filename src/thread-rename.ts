@@ -40,7 +40,7 @@ export function renameThread(env: StoreEnv, ref: string, phrase: string | undefi
     const tmp = tempPath(env.agentsPath, next);
     let linked = false;
     try {
-      await writeTemp(m, tmp, serializeThread(built.record, target.body));
+      await writeTemp(m, tmp, serializeThread(built.record, target.body, target.framing));
       const current = sha256Hex(new Uint8Array(await readFile(file(env, id)).catch(() => new Uint8Array())));
       if (current !== target.hash) return failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry`);
       await link(tmp, file(env, next));
@@ -65,7 +65,7 @@ export function renameThread(env: StoreEnv, ref: string, phrase: string | undefi
       obj.blocked_by = r.blocked_by.map((b) => swap(b) as string).sort();
       if (r.resolution?.duplicate_of === id) obj.resolution = { ...r.resolution, duplicate_of: next };
       const updated = tryRecord(obj);
-      const failure = updated.ok ? await replaceRecord(m, r.id, updated.record, l.body, l.hash) : failed(1, updated.error);
+      const failure = updated.ok ? await replaceRecord(m, r.id, updated.record, l.body, l.framing, l.hash) : failed(1, updated.error);
       if (failure && !failure.ok) warnings.push(`thread: could not update references in ${r.id} (${failure.messages[0]}); they still resolve by prefix`);
       else rewritten++;
     }
@@ -86,7 +86,7 @@ export function tidyThreads(env: StoreEnv): Promise<RenameResult> {
     }
     for (const id of ids) {
       const l = m.records.get(id)!;
-      const failure = await replaceRecord(m, id, l.record, l.body, l.hash);
+      const failure = await replaceRecord(m, id, l.record, l.body, l.framing, l.hash);
       if (failure && !failure.ok) warnings.push(`thread: could not update ${id} (${failure.messages[0]})`);
       else rewritten++;
     }

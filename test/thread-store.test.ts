@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { git } from "../src/git";
 import { candidateIds } from "../src/thread-id";
-import { loadThreads, resolveRef, sha256Hex } from "../src/thread-graph";
+import { loadThreads, resolveRef, sha256Hex, type Loaded } from "../src/thread-graph";
 import { applyClose, applySet, blockerConflict } from "../src/thread-ops";
 import { renameThread, tidyThreads } from "../src/thread-rename";
 import { createThread, updateThread, type StoreEnv, type WriteResult } from "../src/thread-store";
@@ -27,7 +27,7 @@ const idOf = (r: WriteResult): string => {
   return r.id;
 };
 const tempFiles = async () => (await readdir(path.join(agents, "threads"))).filter((n) => n.startsWith(".tmp-"));
-const retitle = (title: string) => (t: { record: any; body: string; hash: string }, records: any) =>
+const retitle = (title: string) => (t: Loaded, records: any) =>
   applySet(t, records, { title });
 const lockPath = async () => path.join((await git(["rev-parse", "--absolute-git-dir"], agents)).stdout, "marrow-threads.lock");
 
@@ -315,6 +315,98 @@ describe("update", () => {
   test("an unknown thread is an error", async () => {
     await createThread(env, { title: "T", slug: "t" });
     expect(await updateThread(env, "aa250-zulu", retitle("X"))).toMatchObject({ ok: false, code: 1 });
+  });
+});
+
+// Records seeded with a hand-chosen suffix (everything after the closing fence).
+const suffixOf = (text: string): string => text.slice(text.indexOf("\n```") + 4);
+async function seedFramed(id: string, suffix: string, seed: Parameters<typeof seedThread>[3] = {}): Promise<void> {
+  const text = await readFile(await seedThread(agents, id, id, seed), "utf8");
+  await writeFile(file(id), text.slice(0, text.indexOf("\n```") + 4) + suffix);
+}
+const SUFFIXES = ["", "\n", "\n\n", "\n\n\n\nBody", "\nBody, no blank line\n", "\n\nCaf\u00e9 \u65e5\u672c\n\n```json\n{}\n```\n\n\n"];
+
+describe("framing after the fence survives rewrites", () => {
+  test.each(SUFFIXES)("set, close and reopen change only the metadata block (suffix %j)", async (suffix) => {
+    await seedFramed("aa010-alpha", suffix);
+    const before = await readFile(file("aa010-alpha"), "utf8");
+    idOf(await updateThread(env, "aa010-alpha", (t, records) => applySet(t, records, { title: "Changed", priority: 0 })));
+    const set = await readFile(file("aa010-alpha"), "utf8");
+    expect(set).not.toBe(before);
+    expect(suffixOf(set)).toBe(suffix);
+    idOf(await updateThread(env, "aa010-alpha", (t, records) => applyClose(t, records, { kind: "completed", reason: "done" }, async () => true)));
+    const closed = await readFile(file("aa010-alpha"), "utf8");
+    expect(closed).toContain('"status": "closed"');
+    expect(suffixOf(closed)).toBe(suffix);
+    idOf(await updateThread(env, "aa010-alpha", (t, records) => applySet(t, records, { status: "open" })));
+    expect(suffixOf(await readFile(file("aa010-alpha"), "utf8"))).toBe(suffix);
+  });
+
+  test("rename keeps the target's suffix and each rewritten dependent's own suffix", async () => {
+    await seedFramed("aa010-alpha", "\nno blank line, no final newline");
+    await seedFramed("aa020-bravo", "\n\n\n\nspaced\n\n\n", { parent: "aa010-alpha" });
+    await seedFramed("aa030-charlie", "", { blockedBy: ["aa010-alpha"] });
+    const bravo = await readFile(file("aa020-bravo"), "utf8");
+    const r = await renameThread(env, "aa010-alpha", "renamed");
+    expect(r).toMatchObject({ ok: true, id: "aa010-renamed", rewritten: 2 });
+    expect(suffixOf(await readFile(file("aa010-renamed"), "utf8"))).toBe("\nno blank line, no final newline");
+    const after = await readFile(file("aa020-bravo"), "utf8");
+    expect(after).toBe(bravo.replace('"parent": "aa010-alpha"', '"parent": "aa010-renamed"'));
+    expect(suffixOf(await readFile(file("aa030-charlie"), "utf8"))).toBe("");
+  });
+
+  test("tidy rewrites a stale reference and keeps the record's suffix", async () => {
+    await seedFramed("aa010-alpha", "\n\nx\n");
+    await seedFramed("aa020-bravo", "\n\n\n\nkept\n\n", { blockedBy: ["aa010-alpha"] });
+    await rm(file("aa010-alpha"));
+    await seedFramed("aa010-beta", "\nz");
+    const bravo = await readFile(file("aa020-bravo"), "utf8");
+    expect(await tidyThreads(env)).toMatchObject({ ok: true, rewritten: 1 });
+    expect(await readFile(file("aa020-bravo"), "utf8")).toBe(bravo.replace('"aa010-alpha"', '"aa010-beta"'));
+  });
+
+  test("a write that heals a stale reference keeps the suffix", async () => {
+    await seedFramed("aa020-bravo", "\n\n\nkept", { parent: "aa010-alpha" });
+    await seedFramed("aa010-beta", "");
+    idOf(await updateThread(env, "aa020-bravo", retitle("Again")));
+    const text = await readFile(file("aa020-bravo"), "utf8");
+    expect(text).toContain('"parent": "aa010-beta"');
+    expect(suffixOf(text)).toBe("\n\n\nkept");
+  });
+
+  test.each(SUFFIXES)("a semantic no-op on canonical metadata keeps the file bytes and hash (suffix %j)", async (suffix) => {
+    await seedFramed("aa010-alpha", suffix);
+    const before = await readFile(file("aa010-alpha"), "utf8");
+    const hash = (await loadThreads(agents)).records.get("aa010-alpha")!.hash;
+    idOf(await updateThread(env, "aa010-alpha", (t, records) => applySet(t, records, { title: "aa010-alpha" }), { expect: hash }));
+    expect(await readFile(file("aa010-alpha"), "utf8")).toBe(before);
+    expect((await loadThreads(agents)).records.get("aa010-alpha")!.hash).toBe(hash);
+    expect(await tempFiles()).toEqual([]);
+  });
+
+  test("a real change invalidates an old --expect token, including a change to the suffix alone", async () => {
+    await seedFramed("aa010-alpha", "\n\nBody\n");
+    const old = (await loadThreads(agents)).records.get("aa010-alpha")!.hash;
+    idOf(await updateThread(env, "aa010-alpha", retitle("Changed"), { expect: old }));
+    expect(await updateThread(env, "aa010-alpha", retitle("Again"), { expect: old })).toMatchObject({ ok: false, code: 3 });
+    const mid = (await loadThreads(agents)).records.get("aa010-alpha")!.hash;
+    await writeFile(file("aa010-alpha"), (await readFile(file("aa010-alpha"), "utf8")).replace(/\n+$/, "\n\n\n"));
+    expect(await updateThread(env, "aa010-alpha", retitle("Again"), { expect: mid })).toMatchObject({ ok: false, code: 3 });
+  });
+
+  test("non-canonical metadata is rewritten canonically with its suffix untouched", async () => {
+    const compact = JSON.stringify({ schema: 1, id: "aa010-alpha", title: "A", created_at: "2026-11-13T09:00:00Z" });
+    await mkdir(path.join(agents, "threads"), { recursive: true });
+    await writeFile(file("aa010-alpha"), `\`\`\`json\n${compact}\n\`\`\`\nBody\n\n\n`);
+    idOf(await updateThread(env, "aa010-alpha", retitle("B")));
+    const text = await readFile(file("aa010-alpha"), "utf8");
+    expect(text).toContain('  "title": "B",');
+    expect(suffixOf(text)).toBe("\nBody\n\n\n");
+  });
+
+  test("new records use the canonical blank-line separator", async () => {
+    const id = idOf(await createThread(env, { title: "Fresh" }));
+    expect(suffixOf(await readFile(file(id), "utf8"))).toBe("\n\n## Context\n");
   });
 });
 

@@ -144,6 +144,23 @@ describe("create, show, list", () => {
     expect(text.outLines.join("\n")).toMatch(/version: [0-9a-f]{64}  \(pass as --expect to set\/close\)/);
   });
 
+  test("show prints the body without its framing, and the JSON has no framing field", async () => {
+    const id = await created("Alpha");
+    const text = await readFile(file(id), "utf8");
+    const head = text.slice(0, text.indexOf("\n```\n") + 4);
+    await writeFile(file(id), `${head}\n\n\nHand-written.\n\n`);
+    const shown = await jsonOf("show", id);
+    expect(Object.keys(shown).sort()).toEqual(["ancestors", "blocked", "blockers", "body", "children", "record", "version"]);
+    expect(Object.keys(shown.record)).not.toContain("framing");
+    expect(shown.body).toBe("\nHand-written.\n\n");
+    expect((await thread("show", id)).outLines.join("\n").endsWith("---\n\nHand-written.")).toBe(true);
+    const listed = (await jsonOf("list"))[0];
+    expect(Object.keys(listed)).not.toContain("framing");
+    // A metadata change through the CLI leaves the hand-written suffix as it was.
+    expect((await thread("set", id, "--priority", "0")).code).toBe(0);
+    expect((await readFile(file(id), "utf8")).endsWith("\n```\n\n\nHand-written.\n\n")).toBe(true);
+  });
+
   test("list filters: ready, state, blocked-on-user, parent, all", async () => {
     const a = await created("A");
     const b = await created("B", "--blocked-by", a);

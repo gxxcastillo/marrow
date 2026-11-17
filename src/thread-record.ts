@@ -158,7 +158,11 @@ export function recordFromObject(obj: Record<string, unknown>): ThreadRecord {
   return record;
 }
 
-export type ParseResult = { ok: true; record: ThreadRecord; body: string } | { ok: false; error: string };
+// `framing` is the text between the closing fence and the body: the fence's newline and up to one
+// blank line, as the file has it. It is kept so a rewrite leaves it as it was. `body` is the
+// rest and is what `show` prints.
+export const CANONICAL_FRAMING = "\n\n";
+export type ParseResult = { ok: true; record: ThreadRecord; body: string; framing: string } | { ok: false; error: string };
 
 export function parseThread(fileId: string, text: string): ParseResult {
   if (!text.startsWith("```json\n")) return { ok: false, error: "metadata block must start at byte 0 with a ```json fence" };
@@ -170,10 +174,9 @@ export function parseThread(fileId: string, text: string): ParseResult {
   try {
     const record = recordFromObject(asObject(json.value, "metadata block"));
     if (record.id !== fileId) fail(`id ${record.id} does not match the file name`);
-    let body = rest.slice(close.index + 3);
-    if (body.startsWith("\n")) body = body.slice(1);
-    if (body.startsWith("\n")) body = body.slice(1);
-    return { ok: true, record, body };
+    const after = rest.slice(close.index + 3);
+    const framing = /^\n?\n?/.exec(after)![0];
+    return { ok: true, record, body: after.slice(framing.length), framing };
   } catch (err) {
     if (err instanceof RecordError) return { ok: false, error: err.message };
     throw err;
@@ -198,6 +201,8 @@ export function tryRecord(obj: Record<string, unknown>): { ok: true; record: Thr
   }
 }
 
-export function serializeThread(record: ThreadRecord, body: string): string {
-  return `\`\`\`json\n${JSON.stringify(recordToObject(record), null, 2)}\n\`\`\`\n\n${body}`;
+// `framing` is required: a loaded record passes the framing it had, and only record creation
+// passes CANONICAL_FRAMING.
+export function serializeThread(record: ThreadRecord, body: string, framing: string): string {
+  return `\`\`\`json\n${JSON.stringify(recordToObject(record), null, 2)}\n\`\`\`${framing}${body}`;
 }

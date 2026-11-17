@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseStrictJson } from "../src/thread-json";
-import { localTimestamp, parseThread, serializeThread } from "../src/thread-record";
+import { CANONICAL_FRAMING, localTimestamp, parseThread, serializeThread } from "../src/thread-record";
 
 const BASE = {
   schema: 1, id: "kt230-ship-it", title: "Ship it", status: "open", priority: 2, parent: null,
@@ -19,7 +19,7 @@ describe("thread record", () => {
     const text = file(BASE, "## Context\n\nline\n");
     const r = parseThread("kt230-ship-it", text);
     expect(r.ok).toBe(true);
-    if (r.ok) expect(serializeThread(r.record, r.body)).toBe(text);
+    if (r.ok) expect(serializeThread(r.record, r.body, r.framing)).toBe(text);
   });
 
   test("applies defaults for omitted optional keys", () => {
@@ -33,7 +33,7 @@ describe("thread record", () => {
   test("preserves unknown keys, sorted after the known keys", () => {
     const r = parse({ ...BASE, zeta: 1, alpha: { b: 2, a: 1 } });
     if (!r.ok) throw new Error(r.error);
-    const out = serializeThread(r.record, r.body);
+    const out = serializeThread(r.record, r.body, r.framing);
     expect(out.indexOf('"alpha"')).toBeGreaterThan(out.indexOf('"created_at"'));
     expect(out.indexOf('"alpha"')).toBeLessThan(out.indexOf('"zeta"'));
     const again = parseThread("kt230-ship-it", out);
@@ -50,7 +50,7 @@ describe("thread record", () => {
     const r = parse({ ...BASE, aliases: ["gh-42"] });
     if (!r.ok) throw new Error(r.error);
     expect(r.record.extra).toEqual({ aliases: ["gh-42"] });
-    expect(serializeThread(r.record, r.body)).toContain('"aliases"');
+    expect(serializeThread(r.record, r.body, r.framing)).toContain('"aliases"');
   });
 
   test("rejects a future schema, a wrong id, and bad field types", () => {
@@ -98,6 +98,60 @@ describe("thread record", () => {
   test("keeps the body verbatim, including leading blank lines past the separator", () => {
     const r = parseThread("kt230-ship-it", file(BASE, "\n\nindented start\n"));
     expect(r.ok && r.body).toBe("\n\nindented start\n");
+  });
+});
+
+// Everything after the closing fence is kept as written, so a rewrite of canonical metadata
+// reproduces the whole file.
+const FRAMING_CASES: Array<[string, string, string, string]> = [
+  // name, framing, body, expected body as parsed
+  ["EOF immediately after the fence", "", "", ""],
+  ["one newline and no body", "\n", "", ""],
+  ["one newline then a body", "\n", "Body.\n", "Body.\n"],
+  ["two newlines and no body", "\n\n", "", ""],
+  ["canonical two newlines", "\n\n", "Body.\n", "Body.\n"],
+  ["extra blank lines", "\n\n", "\n\nBody.\n", "\n\nBody.\n"],
+  ["a body without a final newline", "\n\n", "Body.", "Body."],
+  ["several trailing newlines", "\n\n", "Body.\n\n\n", "Body.\n\n\n"],
+  ["Unicode", "\n\n", "Caf\u00e9 \u2014 \u65e5\u672c\u8a9e \ud83e\uddb4\n", "Caf\u00e9 \u2014 \u65e5\u672c\u8a9e \ud83e\uddb4\n"],
+  ["fences in the body", "\n\n", "```json\n{}\n```\n\n```\n", "```json\n{}\n```\n\n```\n"],
+  ["CRLF after the fence", "", "\r\nBody.\r\n", "\r\nBody.\r\n"],
+];
+
+describe("framing after the closing fence", () => {
+  const head = (meta: Record<string, unknown>) => `\`\`\`json\n${JSON.stringify(meta, null, 2)}\n\`\`\``;
+
+  test.each(FRAMING_CASES)("round-trips byte for byte: %s", (_name, framing, body, parsedBody) => {
+    const text = head(BASE) + framing + body;
+    const r = parseThread("kt230-ship-it", text);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.framing).toBe(framing);
+    expect(r.body).toBe(parsedBody);
+    expect(serializeThread(r.record, r.body, r.framing)).toBe(text);
+  });
+
+  test("a rewrite after a metadata change keeps the suffix and changes only the block", () => {
+    for (const [, framing, body] of FRAMING_CASES) {
+      const text = head(BASE) + framing + body;
+      const r = parseThread("kt230-ship-it", text);
+      if (!r.ok) throw new Error(r.error);
+      const out = serializeThread({ ...r.record, priority: 0 }, r.body, r.framing);
+      expect(out).toBe(head({ ...BASE, priority: 0 }) + framing + body);
+    }
+  });
+
+  test("new records default to the canonical blank-line separator", () => {
+    expect(CANONICAL_FRAMING).toBe("\n\n");
+    const r = parseThread("kt230-ship-it", head(BASE) + "\n\nBody.\n");
+    if (!r.ok) throw new Error(r.error);
+    expect(serializeThread(r.record, "## Context\n", CANONICAL_FRAMING)).toBe(head(BASE) + "\n\n## Context\n");
+  });
+
+  test("non-canonical metadata is rewritten canonically and the suffix stays", () => {
+    const text = `\`\`\`json\n${JSON.stringify(BASE)}\n\`\`\`\nBody.\n`;
+    const r = parseThread("kt230-ship-it", text);
+    if (!r.ok) throw new Error(r.error);
+    expect(serializeThread(r.record, r.body, r.framing)).toBe(head(BASE) + "\nBody.\n");
   });
 });
 

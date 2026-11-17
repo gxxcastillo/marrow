@@ -808,7 +808,9 @@ its children with their statuses, each blocker with its status, and a version: t
 SHA-256 of the whole file's bytes, which changes on any edit including body edits. The
 text form labels it `(pass as --expect to set/close)`.
 `--json` prints one object with `record` (the metadata), `body`, `ancestors`,
-`children`, `blockers`, `blocked` (boolean), and `version`.
+`children`, `blockers`, `blocked` (boolean), and `version`. `body` is the text after the
+closing fence with up to one blank line of separator removed. The record's
+exact framing after the fence is not part of the output.
 
 **`list`** prints one line per thread: `<id>  P<priority>  <status>  <title>`, followed
 by `  [blocked]` and/or `  [user]` when the thread has an unfinished blocker or a
@@ -916,7 +918,13 @@ editor.
    any record is touched. The first successful write in a project performs this step, and
    that is the opt-in. The new `.gitignore` is an ordinary working-memory change that
    `sync` commits.
-5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it.
+5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it. A new
+   record has the metadata block, a blank line, and the body. An existing record keeps
+   its text after the closing fence exactly (the newline after the fence, the separator,
+   the body, trailing newlines, or nothing), and only the metadata block is
+   re-serialized in canonical form, including for `rename` targets and rewritten
+   references. When the block was already canonical and nothing changed, the new file
+   has the same bytes and hash as the old one.
    - `create` then publishes with `link(temp, final)`, which fails if `<final>` exists.
      On collision it tries the next candidate id: another unused `RR` for the day. If none
      is free it exits `1`. It never renames over an existing record.

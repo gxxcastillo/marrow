@@ -8,7 +8,9 @@ import { healRefs } from "./thread-refs";
 
 export { resolveRef, type Resolved } from "./thread-refs";
 
-export interface Loaded { record: ThreadRecord; body: string; hash: string }
+// `framing` is the file's text between the closing fence and `body`, kept for rewrites. It is
+// not part of the record and is never shown.
+export interface Loaded { record: ThreadRecord; body: string; framing: string; hash: string }
 export interface Problem { file: string; message: string }
 export type Records = Map<string, Loaded>;
 
@@ -57,7 +59,7 @@ export async function loadThreads(agentsPath: string): Promise<{ records: Record
       continue;
     }
     const parsed = parseThread(id, text);
-    if (parsed.ok) records.set(id, { record: parsed.record, body: parsed.body, hash: sha256Hex(bytes) });
+    if (parsed.ok) records.set(id, { record: parsed.record, body: parsed.body, framing: parsed.framing, hash: sha256Hex(bytes) });
     else problems.push({ file, message: parsed.error });
   }
   return { records, problems, stale: healRefs(records).map((s) => problem(s.id, s.message)) };

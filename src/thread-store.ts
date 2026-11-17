@@ -2,13 +2,13 @@
 
 import { link, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { graphProblems, loadThreads, sha256Hex, TEMP_PREFIX, THREADS_DIR, type Problem, type Records } from "./thread-graph";
+import { graphProblems, loadThreads, sha256Hex, TEMP_PREFIX, THREADS_DIR, type Loaded, type Problem, type Records } from "./thread-graph";
 import { applyCreate, type CreateInput, type OpResult, type Refusal } from "./thread-ops";
 import { candidateIds } from "./thread-id";
 import { errCode, errText } from "./thread-errors";
 import { acquireLock } from "./thread-lock";
 import { prepareWrites } from "./thread-prepare";
-import { serializeThread, type ThreadRecord } from "./thread-record";
+import { CANONICAL_FRAMING, serializeThread, type ThreadRecord } from "./thread-record";
 import { resolveNamed } from "./thread-resolve";
 
 // `notices` are stderr lines about how refs resolved (`thread: <old> is now <new>`). They
@@ -79,7 +79,7 @@ export async function withMutation(env: StoreEnv, fn: (m: Mutation) => Promise<W
 }
 
 function postProblems(records: Records, record: ThreadRecord, body: string): string[] {
-  const next = new Map(records).set(record.id, { record, body, hash: "" });
+  const next = new Map(records).set(record.id, { record, body, framing: "", hash: "" });
   return graphProblems(next).map((p) => `${p.file}: ${p.message}`);
 }
 
@@ -114,7 +114,7 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
       if (refusal) return refusal;
       const tmp = tempPath(env.agentsPath, id);
       const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
-      await writeTemp(m, tmp, serializeThread(op.record, op.body));
+      await writeTemp(m, tmp, serializeThread(op.record, op.body, CANONICAL_FRAMING));
       try {
         await env.hooks?.beforeLink?.(final);
         await link(tmp, final); // publishes a complete record; refuses an existing path
@@ -141,11 +141,11 @@ export const staleFailure = (id: string): WriteResult =>
 
 // Replaces one existing record file with a complete new version, unless the file no longer has
 // the hash it was read with. Returns null on success. The mutation must be prepared.
-export async function replaceRecord(m: Mutation, id: string, record: ThreadRecord, body: string, readHash: string): Promise<WriteResult | null> {
+export async function replaceRecord(m: Mutation, id: string, record: ThreadRecord, body: string, framing: string, readHash: string): Promise<WriteResult | null> {
   const { env } = m;
   const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
   const tmp = tempPath(env.agentsPath, id);
-  await writeTemp(m, tmp, serializeThread(record, body));
+  await writeTemp(m, tmp, serializeThread(record, body, framing));
   try {
     await env.hooks?.beforeRecheck?.();
     let current: string | null = null;
@@ -177,7 +177,7 @@ export interface UpdateOptions<R extends Record<string, string[]>> {
 export function updateThread<R extends Record<string, string[]> = Record<string, string[]>>(
   env: StoreEnv,
   ref: string,
-  op: (target: { record: ThreadRecord; body: string; hash: string }, records: Records, refs: R) => OpResult | Promise<OpResult>,
+  op: (target: Loaded, records: Records, refs: R) => OpResult | Promise<OpResult>,
   opts: UpdateOptions<R> = {},
 ): Promise<WriteResult> {
   return withMutation(env, async (m) => {
@@ -199,6 +199,6 @@ export function updateThread<R extends Record<string, string[]> = Record<string,
 
     const refusal = await m.prepare();
     if (refusal) return refusal;
-    return (await replaceRecord(m, id, result.record, result.body, target.hash)) ?? { ok: true, id, warnings: [] };
+    return (await replaceRecord(m, id, result.record, result.body, target.framing, target.hash)) ?? { ok: true, id, warnings: [] };
   });
 }

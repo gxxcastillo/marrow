@@ -252,7 +252,7 @@ is corrected. A ref typed to `marrow thread` may be a prefix; if it matches seve
 the command exits `1` and lists them. In prose, write the prefix or the full id.
 
 The file begins at byte zero with one fenced JSON metadata block, then a blank line, then
-the Markdown body:
+the Markdown body (a new record uses exactly this separator):
 
 ````markdown
 ```json
@@ -277,7 +277,14 @@ Body: context, reasoning, next action.
 The block is JSON with two-space indentation and the key order shown. The opening line is
 the three-backtick `json` fence and the first following line made of exactly three
 backticks closes it. marrow rewrites the block in this form. Unknown keys are preserved on rewrite and written after
-the known keys in lexicographic order. Records written before 2026-11-13 may carry an `aliases` key. marrow
+the known keys in lexicographic order. marrow changes only the metadata block. Everything
+after the closing fence stays as the file has it on every rewrite: the newline after the
+fence, the separator (a blank line, none, or several), the body, and its trailing newlines.
+A record that ends at the fence stays that way. marrow does not reject or normalize that
+spacing. When the block is already in canonical form and no field or reference changes, a
+rewrite leaves the whole file byte for byte as it was.
+
+Records written before 2026-11-13 may carry an `aliases` key. marrow
 no longer reads it and preserves it like any unknown key. A record is invalid when the block is missing or
 malformed, has duplicate keys, has a `schema` other than `1`, has a field of the wrong
 type, or has an `id` that differs from its file name.
