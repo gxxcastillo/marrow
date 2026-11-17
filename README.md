@@ -49,6 +49,17 @@ marrow doctor
 `doctor` on a brand-new vault reports a clean, empty state — that's expected before you've
 attached anything.
 
+If the shell answers `marrow: command not found`, `~/.local/bin` is not on its `PATH`
+(`bin/setup` prints a warning when that is so). Run this in the current shell:
+
+```
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+To keep it, add the same line to your shell startup file: `~/.zshrc` for zsh, `~/.bashrc`
+for interactive bash. Bash login shells read `~/.bash_profile` or `~/.profile` instead, so
+that file must source `~/.bashrc`. Neither the installer nor `bin/setup` edits shell files.
+
 ### Keeping marrow itself up to date
 
 ```
@@ -61,6 +72,82 @@ It refuses to run from a local development checkout (see Contributing, below); u
 that with `git pull` instead. It never resets a checkout with local changes, and it
 doesn't require a vault to exist.
 
+### Git identity
+
+marrow commits in the vault (`<MARROW_HOME>/vault.git`), a separate git repository. Git
+must resolve an author and a committer identity there. Config in a project's own repo does
+not apply to the vault, and marrow never copies it. If your global git config already sets
+`user.name` and `user.email`, nothing more is needed. Otherwise set them for the vault:
+
+```
+git -C "${MARROW_HOME:-$HOME/.marrow}/vault.git" config user.name "Your Name"
+git -C "${MARROW_HOME:-$HOME/.marrow}/vault.git" config user.email "you@example.com"
+```
+
+`GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL` also
+work. `attach` (including `--dry-run`) and `doctor` check this first. A failing `attach`
+changes no project file, branch or worktree, and its error prints these commands with
+the vault path.
+
+If an earlier marrow version attached a project and then failed to commit for lack of an
+identity, the project's `.agents/` still holds its files uncommitted. Delete nothing. Set
+the identity as above, run `marrow sync <id>` to commit them, then re-run the original
+`marrow attach` command to finish the project changes.
+
+### Five-minute local trial
+
+This walkthrough attaches a scratch directory to the local vault, edits it, syncs, and
+detaches. It uses no existing project and no GitHub remote. It needs the
+[git identity](#git-identity) above and the project id `marrow-first-try`, which must not
+be attached already.
+
+```
+base="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/marrow-trial.XXXXXX")" && pwd -P)"
+trial="$base/marrow-first-try"
+mkdir "$trial" && cd "$trial"
+
+marrow attach "$trial" --id marrow-first-try --dry-run
+marrow attach "$trial" --id marrow-first-try
+echo "- first trial note" >> "$trial/.agents/current-state.md"
+marrow status
+marrow sync marrow-first-try -m "trial: first note"
+marrow doctor
+marrow detach marrow-first-try
+ls -A "$trial/.agents"
+tail -n 1 "$trial/.agents/current-state.md"
+```
+
+What to expect:
+
+- `pwd -P` gives the physical path. On macOS, the temporary directory is under `/var/...`,
+  which git registers as `/private/var/...`. An attach given the `/var` spelling succeeds,
+  but a retry with that spelling prints `<id> is already attached at /private/var/...`.
+  The physical spelling prints `already managed by marrow` instead.
+- The dry run lists what a live run would write, then exits without writing. The live run
+  creates `.agents/` on the new vault branch `marrow-first-try`. It also writes
+  `.gitignore`, `AGENTS.md`, `CLAUDE.md`, `.codex/config.toml` and `.claude/settings.json`
+  in the trial directory, as described under [First attach](#first-attach).
+- `current-state.md` begins `As of <date> (@no-HEAD + no commits yet)`. The trial directory
+  is not a git repository, so there is no parent revision to stamp.
+- `status` shows `1 uncommitted change, not pushed`. `sync` then prints
+  `marrow-first-try: committed (1 change(s))`.
+- The trial uses the local vault. No remote is created and none is needed. These messages
+  are expected: `vault: not pushed (no origin configured)` from `attach`, `push: skipped
+  (no origin)` from `sync`, and `WARN  no 'origin' remote configured` from `doctor`, which
+  still ends `doctor: OK (1 warning)`. If your vault already has an `origin`, `attach` and
+  `sync` push to it instead, and `doctor` checks it.
+- `detach` keeps the files. `ls -A` lists `README.md` and `current-state.md` with no `.git`
+  entry, and `tail` prints the note. The vault keeps the `marrow-first-try` branch and its
+  history. `detach` leaves the trial directory's `.gitignore`, `AGENTS.md`/`CLAUDE.md` and
+  `.codex`/`.claude` files as they are and prints how to reverse each. Reversing them is up
+  to you.
+- To run the trial again, use a new id such as `marrow-first-try-2` in the commands. The
+  id stays reserved in the vault after `detach`. With `--id marrow-first-try` in a new
+  directory, `attach` succeeds and checks out the retained branch, so the earlier note is
+  in `.agents/current-state.md`. In the original directory, `.agents/` still holds the
+  detached files, and `attach` (with or without `--dry-run`) exits with `.agents has local
+  content but marrow-first-try already exists; inspect both sources before continuing`.
+
 ### First attach
 
 marrow starts with only a **local** vault — nothing has been pushed anywhere yet. A
@@ -68,7 +155,9 @@ local-only vault is fully usable for a single machine; `marrow publish <owner>/<
 is a separate, explicit step for when you want a private GitHub remote (for backup or a
 second machine). Nothing in a first attach requires it.
 
-Preview before touching a real project:
+Preview before touching a real project. The dry run prints the project changes below
+without writing them, except that it does not preview the `CLAUDE.md` redirect for a
+project that has neither `AGENTS.md` nor `CLAUDE.md`:
 
 ```
 marrow attach /path/to/project --dry-run
@@ -80,14 +169,35 @@ Then for real:
 marrow attach /path/to/project
 ```
 
-If the project has no existing `.agents/`, this creates one fresh — no mutation of
-anything that already exists. If it **does** have an existing `.agents/`, live adoption:
+**Parent project changes (every successful attach, fresh or adopted).** These are edits
+in the project directory, outside the vault. marrow prints each one and commits none of
+them; review and commit them in the parent repo yourself.
 
-- moves that directory into a new vault-backed worktree, after writing a verified backup
-  tarball under `<MARROW_HOME>/backups/` (`spec/safety.md` → "Backup before mutate");
-- may edit the parent project's `.gitignore`, `.codex/config.toml`,
-  `.claude/settings.json`, and `AGENTS.md`/`CLAUDE.md` — printed, never committed; you
-  review and commit those changes yourself.
+- `.gitignore`: appends `.agents/` when it is not already ignored, creating the file if
+  needed. This happens even when the directory is not a git repository yet.
+- `AGENTS.md` or `CLAUDE.md`: adds, or updates in place, a short note pointing agents at
+  `.agents/README.md`. With neither file present, marrow creates `AGENTS.md`. When
+  `AGENTS.md` exists and `CLAUDE.md` does not, marrow also creates a `CLAUDE.md` containing
+  `@AGENTS.md`, because Claude Code loads only `CLAUDE.md`. An existing `CLAUDE.md` is
+  never modified by that step.
+- `.codex/config.toml` and `.claude/settings.json`: created or updated to turn off the
+  agents' built-in memory (Codex `memories`, `use_memories` and `generate_memories`;
+  Claude Code `autoMemoryEnabled`), so `.agents/` is the one place working memory
+  accumulates. Unrelated keys are preserved. A file marrow cannot parse is skipped with a
+  message.
+
+A project whose parent repo already tracks `.agents/` is refused, with the untracking
+steps printed.
+
+**The memory directory** depends on what the project has:
+
+- No existing `.agents/` (a fresh attach): creates the project directory if needed, then a
+  vault-backed worktree at `.agents/` on a new private branch, seeded with `README.md` and
+  `current-state.md` and committed in the vault. There is no backup step because there is
+  nothing to back up.
+- An existing `.agents/` (adoption): writes a verified backup tarball under
+  `<MARROW_HOME>/backups/` (`spec/safety.md` → "Backup before mutate"), then moves the
+  directory's contents into the new worktree. The project must be a git repository.
 
 **Adopting an existing `.agents/` is attended-only** — run it yourself, watching the
 output; don't script or automate that step (`spec/safety.md` → "Attended operation").

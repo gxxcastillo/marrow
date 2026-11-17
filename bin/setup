@@ -60,7 +60,19 @@ fi
 
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
-  *) echo "setup: warning: $bin_dir is not on your PATH" >&2 ;;
+  *)
+    # Printed literally ($HOME and $PATH unexpanded) so the line can be copied as is.
+    # The directory is bin_dir with a leading $HOME written back as the literal $HOME.
+    # Shell startup files are never edited here.
+    path_dir="${bin_dir/#"$HOME"/\$HOME}"
+    echo "setup: warning: $bin_dir is not on your PATH, so 'marrow' will not be found yet" >&2
+    echo "setup: for this shell, run:" >&2
+    echo "  export PATH=\"$path_dir:\$PATH\"" >&2
+    echo "setup: to make it permanent, add that same line to your shell startup file:" >&2
+    echo "  ~/.zshrc for zsh; ~/.bashrc for interactive bash" >&2
+    echo "setup: bash login shells read ~/.bash_profile or ~/.profile instead; make that file source ~/.bashrc" >&2
+    echo "setup: setup does not edit shell files" >&2
+    ;;
 esac
 
 # 2. Initialize the vault. Invoked directly (not via $target) so this doesn't
