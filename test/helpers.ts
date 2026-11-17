@@ -27,25 +27,33 @@ export async function captureLogs(fn: () => Promise<number>): Promise<CapturedLo
   }
 }
 
-// Temporarily overrides one or more environment variables for the duration of
-// fn, restoring the previous values (or deleting the key if it was unset)
-// afterward — pass `undefined` to unset a key for the duration. For tests
-// (marrow update, install/uninstall lifecycle) that read HOME/GIT_CONFIG_GLOBAL
-// directly from the environment rather than through an explicit param.
-export async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
+// Overrides one or more environment variables and returns a restorer that puts every touched
+// variable back (deleting it if it was unset). Pass `undefined` to unset a key. Use this when
+// the override must outlive a single call, such as across beforeEach/afterEach.
+export function setEnv(overrides: Record<string, string | undefined>): () => void {
   const previous: Record<string, string | undefined> = {};
   for (const key of Object.keys(overrides)) previous[key] = process.env[key];
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  try {
-    return await fn();
-  } finally {
+  return () => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  };
+}
+
+// Temporarily overrides environment variables for the duration of fn, restoring them
+// afterward. For tests (marrow update, install/uninstall lifecycle) that read
+// HOME/GIT_CONFIG_GLOBAL directly from the environment rather than through an explicit param.
+export async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
+  const restore = setEnv(overrides);
+  try {
+    return await fn();
+  } finally {
+    restore();
   }
 }
 

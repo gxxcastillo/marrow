@@ -4,9 +4,10 @@ import path from "node:path";
 import { ensureAgentMemoryDisabled } from "../agent-config";
 import { ensureClaudeRedirect } from "../claude-redirect";
 import { resolveIdentity } from "../identity";
-import { backupAgents, walk } from "../backup";
+import { backupAgents } from "../backup";
 import { git, hasOrigin, listProjectWorktrees, vaultDir } from "../git";
 import { ensureIgnored, gitignoreState, trackedMessage, type IgnoreState } from "../gitignore";
+import { treeStats } from "../layout";
 import { ensureCurrentState, hasCurrentState, writeMemoryFiles } from "../memory-files";
 import { ensureAgentsBlock } from "../project";
 import { requireVaultIdentity } from "../vault-identity";
@@ -149,14 +150,14 @@ async function adopt(t: Target, state: IgnoreState, dryRun: boolean): Promise<nu
     console.log("plan: adopt existing .agents");
     return 0;
   }
-  const before = await walk(t.agentsPath), tarball = await backupAgents(t.projectDir, t.name, t.marrowHome), moved = `${t.agentsPath}.pre-marrow`;
+  const before = await treeStats(t.agentsPath), tarball = await backupAgents(t.projectDir, t.name, t.marrowHome), moved = `${t.agentsPath}.pre-marrow`;
   await ensureIgnored(t.projectDir, state, false);
   await rename(t.agentsPath, moved);
   const worktree = await git(["worktree", "add", "--orphan", "-b", t.branch, t.agentsPath], t.vault);
   if (worktree.code !== 0) { await rename(moved, t.agentsPath); throw new AttachAbort(`git worktree add failed, rolled back: ${worktree.stderr}`); }
   for (const entry of await readdir(moved, { withFileTypes: true })) await rename(path.join(moved, entry.name), path.join(t.agentsPath, entry.name));
   await rmdir(moved);
-  const pushed = await commitAndPush(t, "adopt into marrow", `, backup at ${tarball}`), after = await walk(t.agentsPath, true);
+  const pushed = await commitAndPush(t, "adopt into marrow", `, backup at ${tarball}`), after = await treeStats(t.agentsPath, true);
   printTarget(`attached ${t.name} to marrow`, t);
   console.log("");
   console.log("Adopted existing .agents");
@@ -231,8 +232,7 @@ export async function attachCommand(projectArg: string, opts: AttachOptions, mar
     const inspection = await inspectAttach(projectArg, opts, marrowHome, toolRoot);
     const dryRun = opts.dryRun === true;
     const plan = planAttach(inspection);
-    // Before any plan runs or parent file changes, after plan validation so an invalid
-    // target keeps its own error. Every successful path, dry-run included, can commit.
+    // After plan validation (an invalid target keeps its own error), before anything runs. Dry-run too: every successful path can commit.
     if (plan.kind !== "error") await requireVaultIdentity(inspection.target.vault);
     const code = await executePlan(plan, dryRun);
     if (code === 0) {

@@ -57,3 +57,16 @@ async function directorySizeBytes(dirPath: string): Promise<number> {
 export async function worktreeWeightKb(agentsPath: string): Promise<number> {
   return (await directorySizeBytes(agentsPath)) / 1024;
 }
+
+// File count and total size under `dir`, optionally skipping `.git` entries — the before/after
+// snapshot `attach` compares to detect content loss.
+export async function treeStats(dir: string, excludeGit = false): Promise<{ count: number; size: number }> {
+  let count = 0, size = 0;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (excludeGit && entry.name === ".git") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) { const sub = await treeStats(full, excludeGit); count += sub.count; size += sub.size; }
+    else { count += 1; size += (await stat(full)).size; }
+  }
+  return { count, size };
+}

@@ -8,7 +8,7 @@ import { syncCommand } from "../src/commands/sync";
 import { git, listProjectWorktrees, vaultDir } from "../src/git";
 import { failedIdentityRoles } from "../src/vault-identity";
 import { addUnattachedBranch, installMarrowOnPath, makeFixture, makeProjectRepo, setTestIdentity, type Fixture } from "./fixtures";
-import { captureLogs, listFilesRecursive } from "./helpers";
+import { captureLogs, listFilesRecursive, setEnv } from "./helpers";
 
 const IDENTITY_ENV = [
   "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
@@ -35,29 +35,7 @@ async function isolateGit(fx: Fixture): Promise<() => void> {
   for (const key of Object.keys(process.env)) {
     if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) overrides[key] = undefined;
   }
-  const previous: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(overrides)) {
-    previous[key] = process.env[key];
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  return () => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-}
-
-function setEnv(values: Record<string, string>): () => void {
-  const previous = Object.keys(values).map((k) => [k, process.env[k]] as const);
-  Object.assign(process.env, values);
-  return () => {
-    for (const [k, v] of previous) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  };
+  return setEnv(overrides);
 }
 
 async function clearVaultIdentity(fx: Fixture): Promise<void> {

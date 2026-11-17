@@ -479,8 +479,8 @@ a message on stderr and exit `1`, `--dry-run` included):
 | tracked (in the parent repo's index) | **abort**           | prints the exact untracking steps (`git rm -r --cached .agents`, add `.gitignore`, commit) and tells the user to re-run `attach` after — this is a manual, attended step; see `safety.md`                                            |
 | not a git repository                 | **abort**           | reports that the parent directory isn't a git repo                                                                                                                                                                                |
 
-**`--dry-run`**: runs preconditions (including the git identity precondition above) and the `.gitignore`-state check (reporting what it
-_would_ append, without writing), prints `would attach <project> to marrow` with `project`,
+**`--dry-run`**: runs preconditions (including the git identity precondition above) and the
+`.gitignore`-state check (reporting what it _would_ append, without writing), prints `would attach <project> to marrow` with `project`,
 `location`, and `key` fields, prints the planned adopt mode, then runs the parent config
 checks described above and exits `0`. It does not write project files, alter the worktree
 registry, or change a project branch. The initial fetch may update vault remote-tracking
