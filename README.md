@@ -263,14 +263,22 @@ Safe to re-run. Update a dev checkout with `git pull`; `marrow update` refuses t
 against one on purpose, so it never resets local changes you're in the middle of
 (`spec/architecture.md` → "Two repos: tool and vault").
 
-Run the test suite:
+Development checks need Bun 1.4.4 or newer. This is separate from the runtime
+requirements above. Install the dev dependencies, typecheck, and run the test suite:
 
 ```
+bun install --frozen-lockfile
+bun run typecheck
 bun test
 ```
 
 Tests run against throwaway fixture repos in a temp directory and never touch a real
 project repo or your real vault — `MARROW_HOME` is overridden for the run.
+
+`bun run typecheck` runs Bun's built-in checker (`bun check`) over `src` and `test`, using
+`tsconfig.json`. No `typescript` package is installed. `@types/bun` provides the Bun API
+declarations. VS Code uses its bundled TypeScript language service when the workspace has
+no TypeScript package. Its diagnostics come from that service, not from `bun check`.
 
 Read `AGENTS.md` before making changes: it covers build discipline (no runtime
 dependencies, the ~250-line file budget, how commands are wired into `src/cli.ts`) and the
