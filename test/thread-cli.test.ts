@@ -7,7 +7,7 @@ import { loadThreads } from "../src/thread-graph";
 import { titleWords } from "../src/thread-id";
 import { addProjectWorktree, makeFixture, setTestIdentity, type Fixture } from "./fixtures";
 import { captureLogs } from "./helpers";
-import { footprint, seedThread } from "./thread-seed";
+import { cloneThread, footprint, seedThread } from "./thread-seed";
 
 let fx: Fixture;
 let agents: string;
@@ -348,7 +348,7 @@ describe("status, doctor, and sync", () => {
     const a = await created("Alpha", "--slug", "alpha");
     const b = await created("Beta", "--blocked-by", a);
     const next = `${a.slice(0, 5)}-gamma`;
-    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await cloneThread(agents, a, next);
     await rm(file(a));
     const doctor = (await run(["doctor"])).outLines.join("\n");
     expect(doctor).toContain(`proj: threads/ has 1 record naming a renamed thread by its old phrase (threads/${b}.md); run \`marrow thread tidy\``);
@@ -467,7 +467,7 @@ describe("status, doctor, and sync", () => {
     const a = await created("Alpha", "--slug", "alpha");
     const b = await created("Beta", "--blocked-by", a);
     const next = `${a.slice(0, 5)}-beta-two`;
-    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await cloneThread(agents, a, next);
     await rm(file(a));
     expect((await thread("tidy")).outLines).toEqual(["updated references in 1 records"]);
     expect((await jsonOf("show", b)).record.blocked_by).toEqual([next]);

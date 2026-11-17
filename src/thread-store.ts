@@ -83,6 +83,8 @@ function postProblems(records: Records, record: ThreadRecord, body: string): str
   return graphProblems(next).map((p) => `${p.file}: ${p.message}`);
 }
 
+export const threadPath = (agentsPath: string, id: string): string => path.join(agentsPath, THREADS_DIR, `${id}.md`);
+
 export const tempPath = (agentsPath: string, id: string): string =>
   path.join(agentsPath, THREADS_DIR, `${TEMP_PREFIX}${id}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
 
@@ -113,7 +115,7 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
       const refusal = await m.prepare();
       if (refusal) return refusal;
       const tmp = tempPath(env.agentsPath, id);
-      const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
+      const final = threadPath(env.agentsPath, id);
       await writeTemp(m, tmp, serializeThread(op.record, op.body, CANONICAL_FRAMING));
       try {
         await env.hooks?.beforeLink?.(final);
@@ -141,11 +143,11 @@ export const staleFailure = (id: string): WriteResult =>
 
 // Replaces one existing record file with a complete new version, unless the file no longer has
 // the hash it was read with. Returns null on success. The mutation must be prepared.
-export async function replaceRecord(m: Mutation, id: string, record: ThreadRecord, body: string, framing: string, readHash: string): Promise<WriteResult | null> {
+export async function replaceRecord(m: Mutation, id: string, next: Pick<Loaded, "record" | "body" | "framing">, readHash: string): Promise<WriteResult | null> {
   const { env } = m;
-  const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
+  const final = threadPath(env.agentsPath, id);
   const tmp = tempPath(env.agentsPath, id);
-  await writeTemp(m, tmp, serializeThread(record, body, framing));
+  await writeTemp(m, tmp, serializeThread(next.record, next.body, next.framing));
   try {
     await env.hooks?.beforeRecheck?.();
     let current: string | null = null;
@@ -199,6 +201,6 @@ export function updateThread<R extends Record<string, string[]> = Record<string,
 
     const refusal = await m.prepare();
     if (refusal) return refusal;
-    return (await replaceRecord(m, id, result.record, result.body, target.framing, target.hash)) ?? { ok: true, id, warnings: [] };
+    return (await replaceRecord(m, id, { record: result.record, body: result.body, framing: target.framing }, target.hash)) ?? { ok: true, id, warnings: [] };
   });
 }

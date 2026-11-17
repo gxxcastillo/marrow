@@ -10,7 +10,7 @@ import { renameThread, tidyThreads } from "../thread-rename";
 import { createThread, updateThread, type WriteResult } from "../thread-store";
 import { listJson, listLine, showJson, showText } from "../thread-view";
 import {
-  checkExpect, finish, incomplete, many, noteRenamed, one, open, openProject, printNotices, priorityOf, resolveAll, storeEnv, str,
+  checkExpect, finish, incomplete, many, noteRenamed, one, open, openProject, printNotices, priorityOf, storeEnv, str,
 } from "./thread-support";
 
 const PROJECT: OptionDef = { type: "string", desc: "project name (default: the project containing the current directory)" };
@@ -71,9 +71,10 @@ async function list({ values: v }: Parsed, ctx: Context): Promise<number> {
   if (v.ready) rows = rows.filter((l) => isReady(l.record, o.records));
   if (v["blocked-on-user"]) rows = rows.filter((l) => l.record.user_blocker !== null);
   if (str(v, "parent") !== undefined) {
-    const ids = resolveAll([str(v, "parent")!], o);
-    if (typeof ids === "string") return (console.error(ids), 1);
-    rows = rows.filter((l) => l.record.parent === ids[0]);
+    const parent = resolveRef(str(v, "parent")!, o.records, o.p.names);
+    if ("error" in parent) return (console.error(`thread: ${parent.error}`), 1);
+    noteRenamed(parent);
+    rows = rows.filter((l) => l.record.parent === parent.id);
   }
   if (v.json) console.log(JSON.stringify(rows.map((l) => listJson(l, o.records)), null, 2));
   else console.log(rows.length > 0 ? rows.map((l) => listLine(l.record, o.records)).join("\n") : "No threads.");

@@ -8,7 +8,7 @@ import { applyClose, applySet, blockerConflict } from "../src/thread-ops";
 import { renameThread, tidyThreads } from "../src/thread-rename";
 import { createThread, updateThread, type StoreEnv, type WriteResult } from "../src/thread-store";
 import { addProjectWorktree, makeFixture, type Fixture } from "./fixtures";
-import { footprint, seedThread } from "./thread-seed";
+import { cloneThread, footprint, seedThread } from "./thread-seed";
 
 let fx: Fixture;
 let agents: string;
@@ -167,7 +167,7 @@ describe("rename and tidy", () => {
     const b = idOf(await createThread(env, { title: "Bravo", slug: "bravo", blockedBy: [a] }));
     // Rename by hand, as another machine or an editor might: file and id change, referrers do not.
     const next = `${a.slice(0, 5)}-beta`;
-    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await cloneThread(agents, a, next);
     await rm(file(a));
     const loaded = await loadThreads(agents);
     expect(loaded.stale.map((p) => p.message)).toEqual([`blocked_by ${a} is now ${next}`]);
@@ -185,7 +185,7 @@ describe("rename and tidy", () => {
     const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
     const b = idOf(await createThread(env, { title: "Bravo", slug: "bravo", parent: a }));
     const next = `${a.slice(0, 5)}-beta`;
-    await writeFile(file(next), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${next}"`));
+    await cloneThread(agents, a, next);
     await rm(file(a));
     expect(idOf(await updateThread(env, b, retitle("Bravo 2")))).toBe(b);
     expect(await readFile(file(b), "utf8")).toContain(`"parent": "${next}"`);
@@ -194,7 +194,7 @@ describe("rename and tidy", () => {
   test("two files with one prefix are two threads: mutation works and a stale reference stays unresolved", async () => {
     const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
     const copy = `${a.slice(0, 5)}-copy`;
-    await writeFile(file(copy), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${copy}"`));
+    await cloneThread(agents, a, copy);
     expect(await createThread(env, { title: "More" })).toMatchObject({ ok: true });
     const loaded = await loadThreads(agents);
     expect(loaded.records.has(a) && loaded.records.has(copy)).toBe(true);
@@ -205,7 +205,7 @@ describe("rename and tidy", () => {
   test("rename refuses a phrase another thread with the same prefix already has", async () => {
     const a = idOf(await createThread(env, { title: "Alpha", slug: "alpha" }));
     const copy = `${a.slice(0, 5)}-copy`;
-    await writeFile(file(copy), (await readFile(file(a), "utf8")).replace(`"id": "${a}"`, `"id": "${copy}"`));
+    await cloneThread(agents, a, copy);
     const r = await renameThread(env, a, "copy");
     expect(r).toMatchObject({ ok: false, code: 1 });
     expect(!r.ok && r.messages[0]).toContain(`${copy} already exists`);
@@ -609,7 +609,7 @@ describe("validation before preparation", () => {
     expect(prepared).toBe(1);
 
     const next = "aa100-other";
-    await writeFile(file(next), (await readFile(file("aa100-renamed"), "utf8")).replace('"id": "aa100-renamed"', `"id": "${next}"`));
+    await cloneThread(agents, "aa100-renamed", next);
     await rm(file("aa100-renamed"));
     prepared = 0;
     expect(await tidyThreads({ ...env, hooks })).toMatchObject({ ok: true, rewritten: 2 });

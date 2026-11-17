@@ -26,6 +26,12 @@ export async function seedThread(agents: string, id: string, title = id, seed: S
   return file;
 }
 
+// Writes a copy of a record under another id, as a hand rename or a merge from another machine would.
+export async function cloneThread(agents: string, from: string, to: string): Promise<void> {
+  const text = await readFile(path.join(agents, "threads", `${from}.md`), "utf8");
+  await writeFile(path.join(agents, "threads", `${to}.md`), text.replace(`"id": "${from}"`, `"id": "${to}"`));
+}
+
 // Everything a rejected operation must leave alone: the `.gitignore` bytes (null when absent) and
 // whether `threads/` exists, with each entry's bytes when it does.
 export interface Footprint { gitignore: string | null; threads: Record<string, string> | null }
