@@ -2,35 +2,45 @@
 // spec/cli.md -> thread -> rename and tidy. The prefix never changes, so a reference that misses
 // the rewrite still resolves while its prefix is unique; `tidy` rewrites it later.
 
-import { link, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { link, readFile, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex, THREADS_DIR } from "./thread-graph";
+import { errText } from "./thread-errors";
+import { phraseFor } from "./thread-id";
 import { prefixOf, recordToObject, serializeThread, tryRecord } from "./thread-record";
-import { errText, failed, replaceRecord, tempPath, withMutation, type StoreEnv, type WriteResult } from "./thread-store";
+import { failed, replaceRecord, staleFailure, tempPath, withMutation, writeTemp, type StoreEnv, type WriteResult } from "./thread-store";
 
 export type RenameResult = WriteResult & { from?: string; rewritten?: number };
 
 const file = (env: StoreEnv, id: string): string => path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
 
-export function renameThread(env: StoreEnv, id: string, phrase: string, opts: { expect?: string } = {}): Promise<RenameResult> {
-  return withMutation(env, async (records) => {
-    const target = records.get(id);
-    if (!target) return failed(1, `unknown thread: ${id}`);
-    if (opts.expect !== undefined && opts.expect !== target.hash) {
-      return failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry if the change still applies`);
-    }
-    const next = `${prefixOf(id)}-${phrase}`;
+// `ref` is a ref as typed, resolved under the writer lock. Without `phrase` it comes from the
+// title; a title with no usable words is a usage refusal (code 2).
+export function renameThread(env: StoreEnv, ref: string, phrase: string | undefined, opts: { expect?: string } = {}): Promise<RenameResult> {
+  return withMutation(env, async (m) => {
+    const { records } = m;
+    const resolved = m.resolve({ target: [ref] });
+    if (typeof resolved === "string") return failed(1, resolved);
+    const id = resolved.target[0];
+    const target = records.get(id)!;
+    const word = phrase ?? phraseFor(target.record.title);
+    if (word === null) return failed(2, "the title has no usable words for a phrase; pass one");
+    if (opts.expect !== undefined && opts.expect !== target.hash) return staleFailure(id);
+    const next = `${prefixOf(id)}-${word}`;
     if (next === id) return failed(1, `thread: ${id} already has that phrase`);
     if (records.has(next)) return failed(1, `thread: ${next} already exists`);
     const built = tryRecord({ ...recordToObject(target.record), id: next });
     if (!built.ok) return failed(1, built.error);
+
+    const refusal = await m.prepare();
+    if (refusal) return refusal;
 
     // Publish the new name, then remove the old one. A crash between the two leaves two files
     // with one prefix and one body, which nothing reports; delete the old file by hand.
     const tmp = tempPath(env.agentsPath, next);
     let linked = false;
     try {
-      await writeFile(tmp, serializeThread(built.record, target.body), { flag: "wx" });
+      await writeTemp(m, tmp, serializeThread(built.record, target.body));
       const current = sha256Hex(new Uint8Array(await readFile(file(env, id)).catch(() => new Uint8Array())));
       if (current !== target.hash) return failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry`);
       await link(tmp, file(env, next));
@@ -55,7 +65,7 @@ export function renameThread(env: StoreEnv, id: string, phrase: string, opts: { 
       obj.blocked_by = r.blocked_by.map((b) => swap(b) as string).sort();
       if (r.resolution?.duplicate_of === id) obj.resolution = { ...r.resolution, duplicate_of: next };
       const updated = tryRecord(obj);
-      const failure = updated.ok ? await replaceRecord(env, r.id, updated.record, l.body, l.hash) : failed(1, updated.error);
+      const failure = updated.ok ? await replaceRecord(m, r.id, updated.record, l.body, l.hash) : failed(1, updated.error);
       if (failure && !failure.ok) warnings.push(`thread: could not update references in ${r.id} (${failure.messages[0]}); they still resolve by prefix`);
       else rewritten++;
     }
@@ -63,14 +73,20 @@ export function renameThread(env: StoreEnv, id: string, phrase: string, opts: { 
   });
 }
 
-// Rewrites every reference that names a thread by an old phrase.
+// Rewrites every reference that names a thread by an old phrase. With none, nothing is prepared
+// or written.
 export function tidyThreads(env: StoreEnv): Promise<RenameResult> {
-  return withMutation(env, async (records, stale) => {
+  return withMutation(env, async (m) => {
+    const ids = [...new Set(m.stale.map((s) => path.basename(s.file, ".md")))];
     const warnings: string[] = [];
     let rewritten = 0;
-    for (const id of new Set(stale.map((s) => path.basename(s.file, ".md")))) {
-      const l = records.get(id)!;
-      const failure = await replaceRecord(env, id, l.record, l.body, l.hash);
+    if (ids.length > 0) {
+      const refusal = await m.prepare();
+      if (refusal) return refusal;
+    }
+    for (const id of ids) {
+      const l = m.records.get(id)!;
+      const failure = await replaceRecord(m, id, l.record, l.body, l.hash);
       if (failure && !failure.ok) warnings.push(`thread: could not update ${id} (${failure.messages[0]})`);
       else rewritten++;
     }

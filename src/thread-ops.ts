@@ -1,5 +1,6 @@
 // Lifecycle mutations as pure functions over one record. Each returns the new
-// record or a refusal; thread-store.ts then validates the whole graph and writes.
+// record or a refusal; thread-store.ts then validates the whole graph and writes. Refs in
+// the inputs are resolved full ids: the store resolves them under the writer lock.
 
 import { isBlocked, unfinishedBlockers, childrenOf, type Loaded, type Records } from "./thread-graph";
 import { recordToObject, tryRecord, localTimestamp, type Kind, type Status, type ThreadRecord, type Verification } from "./thread-record";
@@ -35,21 +36,24 @@ export interface SetChange {
   userBlocker?: string | null; // null clears
 }
 
-// Pure over resolved full ids. Repeats within a list count once. A thread named in both
-// lists is a usage error (code 2) whether or not it is a blocker; order never decides.
-function editBlockers(current: string[], add: string[] = [], remove: string[] = []): string[] | Refusal {
-  const adding = new Set(add);
+// Pure over resolved full ids. A thread named in both lists is a usage error (code 2) whether
+// or not it is a blocker; order never decides. The locked boundary runs this before `--expect`.
+export function blockerConflict(add: string[] = [], remove: string[] = []): Refusal | null {
   const removing = new Set(remove);
-  const both = [...adding].filter((id) => removing.has(id)).sort();
-  if (both.length > 0) {
-    return { code: 2, message: `--add-blocker and --remove-blocker conflict for ${both.join(", ")}` };
-  }
+  const both = [...new Set(add)].filter((id) => removing.has(id)).sort();
+  return both.length > 0 ? { code: 2, message: `--add-blocker and --remove-blocker conflict for ${both.join(", ")}` } : null;
+}
+
+// Repeats within a list count once. Direct callers get the conflict check here too.
+function editBlockers(current: string[], add: string[] = [], remove: string[] = []): string[] | Refusal {
+  const conflict = blockerConflict(add, remove);
+  if (conflict) return conflict;
   const next = new Set(current);
-  for (const id of removing) {
+  for (const id of new Set(remove)) {
     if (!next.has(id)) return { code: 1, message: `${id} is not in blocked_by` };
     next.delete(id);
   }
-  for (const id of adding) next.add(id);
+  for (const id of new Set(add)) next.add(id);
   return [...next];
 }
 

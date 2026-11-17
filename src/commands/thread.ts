@@ -3,14 +3,14 @@
 import { invocation, type Context, type Group, type OptionDef, type Parsed } from "../cli-core";
 import { git } from "../git";
 import { byPriority, isReady, resolveRef } from "../thread-graph";
-import { checkSlug, phraseFor, titleWords } from "../thread-id";
-import { applyClose, applySet, type SetChange } from "../thread-ops";
+import { checkSlug, titleWords } from "../thread-id";
+import { applyClose, applySet, blockerConflict } from "../thread-ops";
 import { KINDS, STATUSES, type Kind, type Status, type Verification } from "../thread-record";
 import { renameThread, tidyThreads } from "../thread-rename";
-import { createThread, updateThread } from "../thread-store";
+import { createThread, updateThread, type WriteResult } from "../thread-store";
 import { listJson, listLine, showJson, showText } from "../thread-view";
 import {
-  checkExpect, finish, incomplete, many, noteRenamed, one, open, priorityOf, resolveAll, resolveNamed, str,
+  checkExpect, finish, incomplete, many, noteRenamed, one, open, openProject, printNotices, priorityOf, resolveAll, storeEnv, str,
 } from "./thread-support";
 
 const PROJECT: OptionDef = { type: "string", desc: "project name (default: the project containing the current directory)" };
@@ -23,6 +23,15 @@ function usageError(verb: string, message: string): number {
   return 2;
 }
 
+// A store refusal with code 2 is a usage error: report it with the verb's usage line.
+const isUsage = (r: WriteResult): r is Extract<WriteResult, { ok: false }> => !r.ok && r.code === 2;
+
+// Notices about how refs resolved are reported on failure too, ahead of the usage error.
+function storeUsageError(verb: string, result: Extract<WriteResult, { ok: false }>): number {
+  printNotices(result);
+  return usageError(verb, result.messages.join("\n"));
+}
+
 async function create({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
   const priority = priorityOf(str(v, "priority"));
   if (priority === null) return usageError("create", "--priority must be an integer from 0 to 4");
@@ -30,12 +39,10 @@ async function create({ values: v, positionals }: Parsed, ctx: Context): Promise
   const slugError = slug === undefined ? null : checkSlug(slug);
   if (slugError) return usageError("create", slugError);
   if (slug === undefined && titleWords(positionals[0]).length === 0) return usageError("create", "the title has no usable words for an id; pass --slug");
-  const o = await open(v, ctx);
-  if (typeof o === "number") return o;
-  const refs = resolveNamed({ parent: one(str(v, "parent")), blockedBy: many(v, "blocked-by") }, o);
-  if (typeof refs === "string") return (console.error(refs), 1);
-  const result = await createThread({ agentsPath: o.p.agentsPath }, { title: positionals[0], slug, priority, parent: refs.parent[0], blockedBy: refs.blockedBy });
-  return finish(result, result.ok ? `created ${o.p.key}#${result.id}` : "");
+  const p = await openProject(v, ctx);
+  if (typeof p === "number") return p;
+  const result = await createThread(storeEnv(p), { title: positionals[0], slug, priority, parent: str(v, "parent"), blockedBy: many(v, "blocked-by") });
+  return finish(result, result.ok ? `created ${p.key}#${result.id}` : "");
 }
 
 async function show({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
@@ -85,66 +92,58 @@ async function set({ values: v, positionals }: Parsed, ctx: Context): Promise<nu
   const fieldKeys = ["title", "status", "priority", "parent", "no-parent", "add-blocker", "remove-blocker", "user-blocker", "no-user-blocker"];
   if (!fieldKeys.some((k) => v[k] !== undefined && v[k] !== false)) return usageError("set", "at least one field option is required");
 
-  const o = await open(v, ctx);
-  if (typeof o === "number") return o;
-  const refs = resolveNamed({
-    target: [positionals[0]], parent: one(str(v, "parent")),
-    addBlockers: many(v, "add-blocker"), removeBlockers: many(v, "remove-blocker"),
-  }, o);
-  if (typeof refs === "string") return (console.error(refs), 1);
-  const [id] = refs.target;
-  const change: SetChange = {
+  const p = await openProject(v, ctx);
+  if (typeof p === "number") return p;
+  // Refs are resolved by the store under the writer lock. A usage conflict between the resolved
+  // blocker lists is decided there before --expect, so it beats a stale version.
+  const result = await updateThread(storeEnv(p), positionals[0], (t, records, refs) => applySet(t, records, {
     title: str(v, "title"), status: status as Status | undefined, priority,
     parent: v["no-parent"] ? null : refs.parent[0],
     addBlockers: refs.addBlockers, removeBlockers: refs.removeBlockers,
     userBlocker: v["no-user-blocker"] ? null : str(v, "user-blocker"),
-  };
-  const result = await updateThread({ agentsPath: o.p.agentsPath }, id, (t, records) => applySet(t, records, change), { expect: str(v, "expect") });
-  // A store refusal with code 2 is a usage error: report it with the verb's usage line.
-  if (!result.ok && result.code === 2) return usageError("set", result.messages.join("\n"));
-  return finish(result, `updated ${o.p.key}#${id}`);
+  }), {
+    expect: str(v, "expect"),
+    refs: { parent: one(str(v, "parent")), addBlockers: many(v, "add-blocker"), removeBlockers: many(v, "remove-blocker") },
+    check: (refs) => blockerConflict(refs.addBlockers, refs.removeBlockers),
+  });
+  if (isUsage(result)) return storeUsageError("set", result);
+  return finish(result, result.ok ? `updated ${p.key}#${result.id}` : "");
 }
 
 async function close({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
   const kind = str(v, "kind") as Kind;
   if (!KINDS.includes(kind)) return usageError("close", `--kind must be one of ${KINDS.join(", ")}`);
   if (!checkExpect(str(v, "expect"))) return usageError("close", "--expect must be a 64-character hex version from `show`");
-  const o = await open(v, ctx);
-  if (typeof o === "number") return o;
-  const refs = resolveNamed({ target: [positionals[0]], duplicateOf: one(str(v, "duplicate-of")) }, o);
-  if (typeof refs === "string") return (console.error(refs), 1);
-  const [id] = refs.target;
+  const p = await openProject(v, ctx);
+  if (typeof p === "number") return p;
   const verification: Verification = {};
   if (str(v, "verify-command") !== undefined) verification.command = str(v, "verify-command");
   if (str(v, "verify-result") !== undefined) verification.result = str(v, "verify-result");
   if (str(v, "verify-commit") !== undefined) verification.commit = str(v, "verify-commit");
   if (v["verify-dirty"]) verification.dirty = true;
-  const commitExists = async (sha: string) => (await git(["cat-file", "-e", `${sha}^{commit}`], o.p.parentDir)).code === 0;
-  const result = await updateThread({ agentsPath: o.p.agentsPath }, id, (t, records) =>
+  const commitExists = async (sha: string) => (await git(["cat-file", "-e", `${sha}^{commit}`], p.parentDir)).code === 0;
+  const result = await updateThread(storeEnv(p), positionals[0], (t, records, refs) =>
     applyClose(t, records, { kind, reason: str(v, "reason")!, duplicateOf: refs.duplicateOf[0], verification: Object.keys(verification).length > 0 ? verification : undefined }, commitExists),
-    { expect: str(v, "expect") });
-  return finish(result, `closed ${o.p.key}#${id}`);
+    { expect: str(v, "expect"), refs: { duplicateOf: one(str(v, "duplicate-of")) } });
+  return finish(result, result.ok ? `closed ${p.key}#${result.id}` : "");
 }
 
 async function rename({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
   const phraseError = positionals[1] === undefined ? null : checkSlug(positionals[1], "the phrase");
   if (phraseError) return usageError("rename", phraseError);
   if (!checkExpect(str(v, "expect"))) return usageError("rename", "--expect must be a 64-character hex version from `show`");
-  const o = await open(v, ctx);
-  if (typeof o === "number") return o;
-  const ids = resolveAll([positionals[0]], o);
-  if (typeof ids === "string") return (console.error(ids), 1);
-  const phrase = positionals[1] ?? phraseFor(o.records.get(ids[0])!.record.title);
-  if (phrase === null) return usageError("rename", "the title has no usable words for a phrase; pass one");
-  const result = await renameThread({ agentsPath: o.p.agentsPath }, ids[0], phrase, { expect: str(v, "expect") });
+  const p = await openProject(v, ctx);
+  if (typeof p === "number") return p;
+  const result = await renameThread(storeEnv(p), positionals[0], positionals[1], { expect: str(v, "expect") });
+  if (isUsage(result)) return storeUsageError("rename", result);
   const rewritten = result.ok && result.rewritten ? ` (updated references in ${result.rewritten})` : "";
-  return finish(result, result.ok ? `renamed ${o.p.key}#${result.from} to ${o.p.key}#${result.id}${rewritten}` : "");
+  return finish(result, result.ok ? `renamed ${p.key}#${result.from} to ${p.key}#${result.id}${rewritten}` : "");
 }
 
 async function tidy({ values: v }: Parsed, ctx: Context): Promise<number> {
-  const o = await open(v, ctx);
-  if (typeof o === "number") return o;
-  const result = await tidyThreads({ agentsPath: o.p.agentsPath });
+  const p = await openProject(v, ctx);
+  if (typeof p === "number") return p;
+  const result = await tidyThreads(storeEnv(p));
   return finish(result, result.ok ? (result.rewritten ? `updated references in ${result.rewritten} records` : "no stale references") : "");
 }
 

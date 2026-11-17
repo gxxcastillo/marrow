@@ -786,7 +786,10 @@ resolves to `ar389-new-title`, and the command prints `thread: ar389-old-title i
 ar389-new-title` to stderr. A ref that matches several threads exits `1` and lists them.
 That includes a prefix that two threads share (the same day code and `RR` chosen on two
 machines, or reused after a day's 100 pairs are taken): the full id still works.
-An unknown ref exits `1`.
+An unknown ref exits `1`. Mutations resolve every ref against the graph loaded under the writer
+lock (Write protocol), not against an earlier read. A rename or a new thread that lands before
+the lock is taken is therefore seen: the ref resolves again, or is refused as unknown or
+ambiguous. Reads take no lock.
 
 **`create`** writes a new record with `status: open`, the given `--priority`
 (default `2`), and `created_at` set to the current local time with its UTC offset. `<title>` is one line of at
@@ -831,8 +834,10 @@ prints `No threads.`. There is no stored index or cache; every read parses the f
 stdout. A clearing option together with its setting counterpart is a usage error (`2`). Blocker
 edits compare resolved full ids, so a prefix and a full id name the same blocker. Naming one
 thread in both `--add-blocker` and `--remove-blocker` is a usage error (`2`), whether or not it
-is a current blocker and in either flag order. Nothing is written. An unknown or ambiguous ref
-exits `1`. A prefix and the full id of one thread repeated within one option count once.
+is a current blocker and in either flag order. Nothing is written. The conflict is decided on
+resolved ids after the lock and before `--expect` (Write protocol, step 3), so it exits `2` even
+when `--expect` is stale. An unknown or ambiguous ref exits `1`. A prefix and the full id of one
+thread repeated within one option count once.
 Removing a blocker the thread does not have is refused (`1`), to catch typos. Adding one it
 already has changes nothing. `set --status open` on a `closed` thread reopens it and clears
 `resolution` and `verification`. `set --status active` or `deferred` on a `closed` thread is
@@ -862,7 +867,8 @@ renamed record. A crash between publishing and removing leaves two files for one
 nothing reports; delete the old file by hand.
 
 **`tidy`** rewrites every record that names a thread by an old phrase so it names the
-current id. It prints `updated references in <n> records` or `no stale references`.
+current id. It prints `updated references in <n> records` or `no stale references`. With
+nothing to rewrite it changes nothing, including `.gitignore`.
 Reads and other writes already treat such references as pointing at the current id, and a
 write of that record saves the current id.
 
@@ -882,29 +888,55 @@ editor.
    `thread: writer lock held (pid <n> on <host> since <time>): <path>. If no writer
    remains, delete it by hand.` marrow never evicts a lock and never queues. The lock
    file is outside the tracked tree. Release removes only a lock this process created.
-2. Ensure `.agents/.gitignore` contains `/threads/.tmp-*`, adding the line if needed.
-   Verify with `git check-ignore` that a reserved temp path is ignored and that no
-   tracked file already matches. A failure exits `1` before any record is touched. The
-   first `thread create` in a project performs this step, and that is the opt-in.
-   The new `.gitignore` is an ordinary working-memory change that `sync` commits.
-3. Parse every `threads/*.md` record and validate the whole graph. If any record is
+   Nothing is read from `threads/` before this step: refs reach it as typed.
+2. Parse every `threads/*.md` record and validate the whole graph. If any record is
    invalid, or the graph has a cycle or an unresolved reference,
    exit `1` and write nothing: `threads/<id>.md: <problem>; no records changed. Repair
    the file by hand, then retry.` One line per problem.
-4. Apply the change to the in-memory graph and validate it again. A refusal exits `1`.
+3. Decide the operation against that graph, in this order; the first failure ends it.
+   Nothing has been written yet.
+   1. Resolve the target, then each relationship ref, using the Refs rules. An unknown
+      or ambiguous ref exits `1`. A ref that matched by an old phrase adds its
+      `thread: <old> is now <new>` line to stderr, which is printed on success and on
+      failure. Output names the resolved id.
+   2. Usage errors that need resolved data, exit `2`: for `set`, a thread named in both
+      `--add-blocker` and `--remove-blocker`; for `rename` without a phrase, a title with
+      no usable words. They come after resolution and before `--expect`, so a stale
+      `--expect` does not hide them.
+   3. `--expect`: a mismatch exits `3`.
+   4. The operation's own rules (lifecycle, `close` children and commit, `rename` phrase
+      collisions), then the new graph validated again: cycles, wait graph, unknown or
+      self references. A refusal exits `1`.
+   A `tidy` with no stale reference finishes here: it succeeds, prints `no stale
+   references`, and changes nothing, including `.gitignore`.
+4. Prepare for writing, once, before the first temp file of the mutation. Ensure
+   `.agents/.gitignore` contains `/threads/.tmp-*`, adding the line if needed. Verify
+   with `git check-ignore` that a reserved temp path is ignored and that no tracked file
+   already matches, then create `threads/` if it is absent. A failure exits `1` before
+   any record is touched. The first successful write in a project performs this step, and
+   that is the opt-in. The new `.gitignore` is an ordinary working-memory change that
+   `sync` commits.
 5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it.
    - `create` then publishes with `link(temp, final)`, which fails if `<final>` exists.
      On collision it tries the next candidate id: another unused `RR` for the day. If none
      is free it exits `1`. It never renames over an existing record.
-   - `set`, `close`, `rename`, and `tidy` compare each target's current hash with the one read in step 3
+   - `set`, `close`, `rename`, and `tidy` compare each target's current hash with the one read in step 2
      (and `--expect` if given), then rename the temp file over the target. A mismatch
      removes the temp file and exits `3`.
 6. Unlink only the temp name. If that fails after a `create` link, the record is
    published: stdout still prints `created <project>#<id>`, stderr prints
    `thread: published <project>#<id>; could not remove <temp>: <error>`, and the exit
    code is `0`. Do not retry `create`. The leftover temp is ignored by git, excluded
-   by readers, and never modified later.
-7. Release the lock.
+   by readers, and never modified later. Release the lock.
+
+A refusal in steps 1 to 3 changes nothing: not `.gitignore`, not a record, and not the
+existence of `threads/`. Only the lock file, which is outside the tracked tree, comes and goes. A failure after step 4 can still leave the ignore rule and the
+directory behind: a hash mismatch at the final check, a collision on every candidate id,
+or a filesystem error. marrow does not roll these back and does not remove the rule after
+a failure, because the rule also protects any temp file that failure left. `rename` and
+`tidy` write one file at a time and are not transactions: a record that fails after an
+earlier one was rewritten gives the warning described above, and the earlier rewrite
+stands.
 
 Each of `create`, `set`, and `close` changes exactly one record. `rename` changes the
 renamed record and then each record that references it, one file at a time under the same lock;

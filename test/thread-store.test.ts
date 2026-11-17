@@ -4,10 +4,11 @@ import path from "node:path";
 import { git } from "../src/git";
 import { candidateIds } from "../src/thread-id";
 import { loadThreads, resolveRef, sha256Hex } from "../src/thread-graph";
-import { applyClose, applySet } from "../src/thread-ops";
+import { applyClose, applySet, blockerConflict } from "../src/thread-ops";
 import { renameThread, tidyThreads } from "../src/thread-rename";
 import { createThread, updateThread, type StoreEnv, type WriteResult } from "../src/thread-store";
 import { addProjectWorktree, makeFixture, type Fixture } from "./fixtures";
+import { footprint, seedThread } from "./thread-seed";
 
 let fx: Fixture;
 let agents: string;
@@ -375,5 +376,291 @@ describe("temp files and interrupted writes", () => {
     const r = await createThread(env, { title: "T", slug: "t" });
     expect(!r.ok && r.messages[0]).toContain("reserved temp files are tracked");
     await rm(path.join(agents, "threads", ".tmp-tracked"));
+  });
+});
+
+// Protocol steps 3 and 4 (spec/cli.md -> thread -> Write protocol): nothing is prepared until the
+// operation has been validated, so a rejected operation leaves the project as it found it.
+const RULE = "/threads/.tmp-*";
+const IGNORE_STATES: Array<[string, string | null, string]> = [
+  ["no .gitignore", null, `${RULE}\n`],
+  ["custom .gitignore with a final newline", "scratch/\nnotes.md\n", `scratch/\nnotes.md\n${RULE}\n`],
+  ["custom .gitignore without a final newline", "scratch/", `scratch/\n${RULE}\n`],
+];
+const start = async (gitignore: string | null) => {
+  if (gitignore !== null) await writeFile(path.join(agents, ".gitignore"), gitignore);
+};
+const seedGraph = async () => {
+  await seedThread(agents, "aa100-alpha");
+  await seedThread(agents, "ab101-child", "Child", { parent: "aa100-alpha" });
+  await seedThread(agents, "ac102-closed", "Closed", { status: "closed" });
+  await seedThread(agents, "ad103-user", "User", { userBlocker: "ask" });
+  await seedThread(agents, "ba200-other", "Other");
+  await seedThread(agents, "ae104-twin", "Twin");
+  await seedThread(agents, "ae104-twin2", "Twin two");
+  await seedThread(agents, "af105-stop", "The of a");
+};
+const noExpect = "0".repeat(64);
+const setOp = (change: Parameters<typeof applySet>[2]) => (t: any, records: any) => applySet(t, records, change);
+const closeOp = (t: any, records: any) => applyClose(t, records, { kind: "completed", reason: "done" }, async () => true);
+const blockerRefs = { addBlockers: ["aa100"], removeBlockers: ["aa100-alpha"] };
+const conflictCheck = (r: { addBlockers: string[]; removeBlockers: string[] }) => blockerConflict(r.addBlockers, r.removeBlockers);
+
+const REJECTIONS: Array<[string, () => Promise<WriteResult>, 1 | 2 | 3]> = [
+  ["create with an unknown parent", () => createThread(env, { title: "X", parent: "zz999-none" }), 1],
+  ["create with an ambiguous parent prefix", () => createThread(env, { title: "X", parent: "ae104" }), 1],
+  ["create with an unknown blocker", () => createThread(env, { title: "X", blockedBy: ["zz999-none"] }), 1],
+  ["create with every candidate id taken", () => createThread({ ...env, hooks: { newId: () => "aa100-alpha" } }, { title: "X" }), 1],
+  ["update of an unknown thread", () => updateThread(env, "zz999-none", setOp({ title: "X" })), 1],
+  ["update of an ambiguous prefix", () => updateThread(env, "ae104", setOp({ title: "X" })), 1],
+  ["update with a stale --expect", () => updateThread(env, "ba200-other", setOp({ title: "X" }), { expect: noExpect }), 3],
+  ["entering active with a user blocker", () => updateThread(env, "ad103-user", setOp({ status: "active" })), 1],
+  ["set --status closed", () => updateThread(env, "ba200-other", setOp({ status: "closed" })), 2],
+  ["closing a thread with an unfinished child", () => updateThread(env, "aa100-alpha", closeOp), 1],
+  ["closing a closed thread", () => updateThread(env, "ac102-closed", closeOp), 1],
+  ["removing an absent blocker", () => updateThread(env, "ba200-other", setOp({ removeBlockers: ["aa100-alpha"] })), 1],
+  ["a blocker named to add and to remove", () => updateThread(env, "ba200-other", () => { throw new Error("not reached"); }, { refs: blockerRefs, check: conflictCheck }), 2],
+  ["a blocker conflict with a stale --expect", () => updateThread(env, "ba200-other", () => { throw new Error("not reached"); }, { refs: blockerRefs, check: conflictCheck, expect: noExpect }), 2],
+  ["a proposed parent cycle", () => updateThread(env, "aa100-alpha", (t, records, refs) => applySet(t, records, { parent: refs.parent[0] }), { refs: { parent: ["ab101-child"] } }), 1],
+  ["rename of an unknown thread", () => renameThread(env, "zz999-none", "x"), 1],
+  ["rename to the current phrase", () => renameThread(env, "aa100-alpha", "alpha"), 1],
+  ["rename onto an existing id", () => renameThread(env, "ae104-twin", "twin2"), 1],
+  ["rename with a stale --expect", () => renameThread(env, "aa100-alpha", "beta", { expect: noExpect }), 3],
+  ["rename of a title with no usable phrase", () => renameThread(env, "af105-stop", undefined), 2],
+];
+
+describe("validation before preparation", () => {
+  for (const [label, gitignore] of IGNORE_STATES) {
+    test(`rejected operations leave ${label} and the records untouched`, async () => {
+      await seedGraph();
+      await start(gitignore);
+      const before = await footprint(agents);
+      for (const [name, run, code] of REJECTIONS) {
+        const r = await run();
+        expect({ name, ok: r.ok, code: r.ok ? 0 : r.code }).toEqual({ name, ok: false, code });
+        expect({ name, ...(await footprint(agents)) }).toEqual({ name, ...before });
+      }
+      expect(await Bun.file(await lockPath()).exists()).toBe(false);
+    });
+
+    test(`a no-op tidy succeeds without installing the rule over ${label}`, async () => {
+      await seedGraph();
+      await start(gitignore);
+      const before = await footprint(agents);
+      expect(await tidyThreads(env)).toMatchObject({ ok: true, rewritten: 0 });
+      expect(await footprint(agents)).toEqual(before);
+    });
+
+    test(`the first successful write installs the rule once over ${label}`, async () => {
+      await seedGraph();
+      await start(gitignore);
+      const installed = gitignore === null ? `${RULE}\n` : `${gitignore}${gitignore.endsWith("\n") ? "" : "\n"}${RULE}\n`;
+      idOf(await updateThread(env, "ba200-other", retitle("Retitled")));
+      expect(await readFile(path.join(agents, ".gitignore"), "utf8")).toBe(installed);
+      idOf(await createThread(env, { title: "More", slug: "more" }));
+      idOf(await renameThread(env, "ba200-other", "renamed-other"));
+      expect(await readFile(path.join(agents, ".gitignore"), "utf8")).toBe(installed);
+    });
+  }
+
+  test("an invalid first create does not create threads/ or .gitignore", async () => {
+    const before = await footprint(agents);
+    expect(before).toEqual({ gitignore: null, threads: null });
+    expect(await createThread(env, { title: "Orphan", parent: "aa250-zulu" })).toMatchObject({ ok: false, code: 1 });
+    expect(await createThread({ ...env, hooks: { newId: () => "!bad" } }, { title: "X" })).toMatchObject({ ok: false, code: 1 });
+    expect(await footprint(agents)).toEqual(before);
+  });
+
+  test("malformed records and invalid graphs leave the footprint untouched for every verb", async () => {
+    await seedGraph();
+    const bad = path.join(agents, "threads", "aa990-bad-record.md");
+    const attempts: Array<() => Promise<WriteResult>> = [
+      () => createThread(env, { title: "X" }), () => updateThread(env, "ba200-other", setOp({ title: "X" })),
+      () => renameThread(env, "ba200-other", "x"), () => tidyThreads(env),
+    ];
+    await writeFile(bad, "not a record\n");
+    const before = await footprint(agents);
+    for (const attempt of attempts) {
+      const r = await attempt();
+      expect(!r.ok && r.messages.join("\n")).toContain("aa990-bad-record.md: metadata block must start");
+    }
+    expect(await footprint(agents)).toEqual(before);
+
+    await rm(bad);
+    await seedThread(agents, "ag106-loop-a", "Loop A", { blockedBy: ["ah107-loop-b"] });
+    await seedThread(agents, "ah107-loop-b", "Loop B", { blockedBy: ["ag106-loop-a"] });
+    const cyclic = await footprint(agents);
+    for (const attempt of attempts) {
+      const r = await attempt();
+      expect(!r.ok && r.messages.join("\n")).toContain("cycle");
+    }
+    expect(await footprint(agents)).toEqual(cyclic);
+  });
+
+  test("validation completes before preparation: the hook sees the project unchanged, then the rule lands", async () => {
+    await seedGraph();
+    const before = await footprint(agents);
+    let seen: unknown = null;
+    const hooks = { beforePrepare: async () => void (seen = await footprint(agents)) };
+    idOf(await updateThread({ ...env, hooks }, "ba200-other", retitle("Late")));
+    expect(seen).toEqual(before);
+    expect((await footprint(agents)).gitignore).toBe(`${RULE}\n`);
+  });
+
+  test("a rename with several referrers and a tidy prepare once per mutation", async () => {
+    await seedThread(agents, "aa100-alpha");
+    await seedThread(agents, "ab101-one", "One", { parent: "aa100-alpha" });
+    await seedThread(agents, "ac102-two", "Two", { blockedBy: ["aa100-alpha"] });
+    let prepared = 0;
+    const hooks = { beforePrepare: async () => void prepared++ };
+    expect(await renameThread({ ...env, hooks }, "aa100-alpha", "renamed")).toMatchObject({ ok: true, rewritten: 2 });
+    expect(prepared).toBe(1);
+
+    const next = "aa100-other";
+    await writeFile(file(next), (await readFile(file("aa100-renamed"), "utf8")).replace('"id": "aa100-renamed"', `"id": "${next}"`));
+    await rm(file("aa100-renamed"));
+    prepared = 0;
+    expect(await tidyThreads({ ...env, hooks })).toMatchObject({ ok: true, rewritten: 2 });
+    expect(prepared).toBe(1);
+  });
+
+  test("a stale reference makes tidy install the rule on its first write", async () => {
+    await seedThread(agents, "aa100-alpha");
+    await seedThread(agents, "ab101-dep", "Dep", { blockedBy: ["aa100-alpha"] });
+    await rm(file("aa100-alpha"));
+    await seedThread(agents, "aa100-beta", "Alpha");
+    expect((await footprint(agents)).gitignore).toBeNull();
+    expect(await tidyThreads(env)).toMatchObject({ ok: true, rewritten: 1 });
+    expect((await footprint(agents)).gitignore).toBe(`${RULE}\n`);
+  });
+
+  test("an ineffective rule refuses before threads/ is created and leaves .gitignore alone", async () => {
+    const text = `${RULE}\n!${RULE}\n`;
+    await writeFile(path.join(agents, ".gitignore"), text);
+    const r = await createThread(env, { title: "T", slug: "t" });
+    expect(!r.ok && r.messages[0]).toContain("is not effective");
+    expect(await footprint(agents)).toEqual({ gitignore: text, threads: null });
+  });
+
+  test("reserved temps are ignored by git before the record is published", async () => {
+    await seedGraph();
+    const seen: string[] = [];
+    const inspect = async () => {
+      const temps = await tempFiles();
+      expect(temps).toHaveLength(1);
+      expect((await git(["check-ignore", "-q", "--", `threads/${temps[0]}`], agents)).code).toBe(0);
+      seen.push(temps[0]);
+    };
+    idOf(await updateThread({ ...env, hooks: { beforeRecheck: inspect } }, "ba200-other", retitle("Ignored temp")));
+    idOf(await createThread({ ...env, hooks: { beforeLink: inspect } }, { title: "Ignored temp too", slug: "ignored" }));
+    expect(seen).toHaveLength(2);
+    expect(await tempFiles()).toEqual([]);
+  });
+
+  test("permitted late failure: an editor race after preparation keeps the rule, the threads, and no temp", async () => {
+    await seedGraph();
+    const edited = (await readFile(file("ba200-other"), "utf8")) + "\neditor change\n";
+    const r = await updateThread({ ...env, hooks: { beforeRecheck: async () => void (await writeFile(file("ba200-other"), edited)) } }, "ba200-other", retitle("Mine"));
+    expect(r).toMatchObject({ ok: false, code: 3 });
+    const after = await footprint(agents);
+    expect(after.gitignore).toBe(`${RULE}\n`); // the rule stays: it protects any leftover temp
+    expect(after.threads!["ba200-other.md"]).toBe(edited);
+    expect(Object.keys(after.threads!).filter((n) => n.startsWith(".tmp-"))).toEqual([]);
+  });
+
+  test("permitted late failure: an exhausted create keeps the rule and creates no record", async () => {
+    await mkdir(path.join(agents, "threads"), { recursive: true });
+    const ids = Array.from({ length: 10 }, (_, n) => `aa${String(n).padStart(3, "0")}-taken`);
+    const queue = [...ids];
+    const r = await createThread({
+      ...env,
+      hooks: { newId: () => queue.shift()!, beforeLink: async (final) => void (await writeFile(final, "planted\n")) },
+    }, { title: "Collide" });
+    expect(r).toMatchObject({ ok: false, code: 1 });
+    const after = await footprint(agents);
+    expect(after.gitignore).toBe(`${RULE}\n`);
+    expect(Object.keys(after.threads!).sort()).toEqual(ids.map((id) => `${id}.md`).sort());
+  });
+});
+
+// Refs reach the store as typed and resolve under the writer lock. `beforeLock` runs after the caller
+// has handed its refs over and before the lock exists, so a change made there is what the
+// resolution must see.
+describe("resolution under the writer lock", () => {
+  test("a rename before the lock is followed: the update lands on the renamed thread with a notice", async () => {
+    await seedThread(agents, "aa100-alpha", "Alpha");
+    await seedThread(agents, "ba200-dep", "Dep");
+    const r = await updateThread({
+      ...env,
+      hooks: { beforeLock: async () => void idOf(await renameThread(env, "aa100-alpha", "renamed")) },
+    }, "aa100-alpha", retitle("Retitled"), {});
+    expect(r).toMatchObject({ ok: true, id: "aa100-renamed", notices: ["thread: aa100-alpha is now aa100-renamed"] });
+    expect(await Bun.file(file("aa100-alpha")).exists()).toBe(false);
+    expect((await loadThreads(agents)).records.get("aa100-renamed")!.record.title).toBe("Retitled");
+  });
+
+  test("a relationship ref resolves under the lock and is stored as the current id", async () => {
+    await seedThread(agents, "aa100-alpha", "Alpha");
+    await seedThread(agents, "ba200-dep", "Dep");
+    const hooks = { beforeLock: async () => void idOf(await renameThread(env, "aa100-alpha", "renamed")) };
+    const created = await createThread({ ...env, hooks }, { title: "Child", slug: "child", parent: "aa100-alpha" });
+    expect(created).toMatchObject({ ok: true, notices: ["thread: aa100-alpha is now aa100-renamed"] });
+    expect((await loadThreads(agents)).records.get(idOf(created))!.record.parent).toBe("aa100-renamed");
+
+    const hooks2 = { beforeLock: async () => void idOf(await renameThread(env, "ba200-dep", "moved")) };
+    const set = await updateThread({ ...env, hooks: hooks2 }, "aa100-renamed", (t, records, refs) =>
+      applySet(t, records, { addBlockers: refs.addBlockers }), { refs: { addBlockers: ["ba200-dep"] } });
+    expect(set).toMatchObject({ ok: true, id: "aa100-renamed", notices: ["thread: ba200-dep is now ba200-moved"] });
+    expect((await loadThreads(agents)).records.get("aa100-renamed")!.record.blocked_by).toEqual(["ba200-moved"]);
+  });
+
+  test("a prefix that became shared before the lock is refused as ambiguous and nothing changes", async () => {
+    await seedThread(agents, "aa100-alpha", "Alpha");
+    await seedThread(agents, "ba200-dep", "Dep");
+    const before = await footprint(agents);
+    const arrive = { beforeLock: async () => void (await seedThread(agents, "aa100-copy", "Copy")) };
+    for (const run of [
+      (hooks: object) => updateThread({ ...env, hooks }, "aa100", retitle("X")),
+      (hooks: object) => renameThread({ ...env, hooks }, "aa100", "other"),
+      (hooks: object) => createThread({ ...env, hooks }, { title: "X", slug: "x", parent: "aa100" }),
+    ]) {
+      await rm(file("aa100-copy"), { force: true });
+      const r = await run(arrive);
+      expect(r).toMatchObject({ ok: false, code: 1 });
+      expect(!r.ok && r.messages[0]).toContain("ambiguous ref aa100: matches aa100-alpha, aa100-copy");
+      expect(await readFile(file("aa100-alpha"), "utf8")).toBe(before.threads!["aa100-alpha.md"]);
+      expect((await footprint(agents)).gitignore).toBeNull();
+    }
+  });
+
+  test("an id start that became ambiguous before the lock is refused, not applied to the old match", async () => {
+    await seedThread(agents, "aa100-alpine", "Alpine");
+    const text = await readFile(file("aa100-alpine"), "utf8");
+    const r = await updateThread({
+      ...env,
+      hooks: { beforeLock: async () => void (await seedThread(agents, "ba200-alpha", "Alpha")) },
+    }, "alp", retitle("X"));
+    expect(!r.ok && r.messages[0]).toBe("thread: ambiguous ref alp: matches aa100-alpine, ba200-alpha");
+    expect(await readFile(file("aa100-alpine"), "utf8")).toBe(text);
+  });
+
+  test("a thread removed before the lock is an unknown thread", async () => {
+    await seedThread(agents, "aa100-alpha", "Alpha");
+    const r = await updateThread({ ...env, hooks: { beforeLock: async () => void (await rm(file("aa100-alpha"))) } }, "aa100-alpha", retitle("X"));
+    expect(r).toMatchObject({ ok: false, code: 1, messages: ["thread: unknown thread: aa100-alpha"] });
+  });
+
+  test("a project-qualified ref resolves with the store's project names; a foreign project is refused", async () => {
+    await seedThread(agents, "aa100-alpha", "Alpha");
+    const named = { ...env, names: ["proj"] };
+    expect(idOf(await updateThread(named, "proj#aa100", retitle("Qualified")))).toBe("aa100-alpha");
+    const foreign = await updateThread(named, "other#aa100", retitle("X"));
+    expect(!foreign.ok && foreign.messages[0]).toBe("thread: ref other#aa100 names a different project");
+  });
+
+  test("notices ride on failures too", async () => {
+    await seedThread(agents, "aa100-beta", "Beta");
+    const r = await updateThread(env, "aa100-old", retitle("X"), { expect: noExpect });
+    expect(r).toMatchObject({ ok: false, code: 3, notices: ["thread: aa100-old is now aa100-beta"] });
   });
 });

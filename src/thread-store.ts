@@ -1,21 +1,27 @@
 // Single-record thread writes. Protocol: spec/cli.md -> thread -> Write protocol.
 
-import { link, mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { link, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { git } from "./git";
 import { graphProblems, loadThreads, sha256Hex, TEMP_PREFIX, THREADS_DIR, type Problem, type Records } from "./thread-graph";
-import { applyCreate, type CreateInput, type OpResult } from "./thread-ops";
+import { applyCreate, type CreateInput, type OpResult, type Refusal } from "./thread-ops";
 import { candidateIds } from "./thread-id";
-import { localTimestamp, serializeThread, type ThreadRecord } from "./thread-record";
+import { errCode, errText } from "./thread-errors";
+import { acquireLock } from "./thread-lock";
+import { prepareWrites } from "./thread-prepare";
+import { serializeThread, type ThreadRecord } from "./thread-record";
+import { resolveNamed } from "./thread-resolve";
 
+// `notices` are stderr lines about how refs resolved (`thread: <old> is now <new>`). They
+// are reported on success and on failure.
 export type WriteResult =
-  | { ok: true; id: string; warnings: string[] }
-  | { ok: false; code: 1 | 2 | 3; messages: string[] };
+  | { ok: true; id: string; warnings: string[]; notices?: string[] }
+  | { ok: false; code: 1 | 2 | 3; messages: string[]; notices?: string[] };
 
 // Test seams. A barrier hook runs at one exact point of the protocol so a test can
 // act there deterministically; `unlink` replaces the temp-name cleanup.
 export interface WriteHooks {
+  beforeLock?: () => Promise<void>; // refs handed over, writer lock not yet acquired
+  beforePrepare?: () => Promise<void>; // validated, ignore rule and directory not yet prepared
   newId?: () => string;
   beforeLink?: (final: string) => Promise<void>; // temp written, record not yet published
   afterLink?: () => Promise<void>;
@@ -23,74 +29,50 @@ export interface WriteHooks {
   afterRecheck?: () => Promise<void>; // hash rechecked, rename not yet done: the documented race window
   unlink?: (file: string) => Promise<void>;
 }
-export interface StoreEnv { agentsPath: string; hooks?: WriteHooks }
+// `names` are the project names a `<project>#<ref>` ref may start with.
+export interface StoreEnv { agentsPath: string; names?: string[]; hooks?: WriteHooks }
 
-const IGNORE_RULE = `/${THREADS_DIR}/${TEMP_PREFIX}*`;
-const LOCK_NAME = "marrow-threads.lock";
+// What an operation sees under the writer lock: the validated graph, ref resolution against
+// it, and the one preparation step that must precede every reserved temp file.
+export interface Mutation {
+  env: StoreEnv;
+  records: Records;
+  stale: Problem[]; // references that name a thread by an old phrase; `records` already point at the current ids
+  prepared: boolean;
+  resolve<K extends string>(refs: Record<K, string[]>): Record<K, string[]> | string; // a string is an error message
+  prepare(): Promise<WriteResult | null>; // idempotent; a result is a refusal
+}
+
 export const failed = (code: 1 | 2 | 3, ...messages: string[]): WriteResult => ({ ok: false, code, messages });
-export const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException).code;
 
-async function acquireLock(agentsPath: string): Promise<{ release: () => Promise<void> } | string> {
-  const dir = await git(["rev-parse", "--absolute-git-dir"], agentsPath);
-  if (dir.code !== 0) return `thread: ${agentsPath} is not a git worktree`;
-  const lockPath = path.join(dir.stdout, LOCK_NAME);
-  const token = crypto.randomUUID();
-  const owner = { pid: process.pid, host: os.hostname(), started_at: localTimestamp(), command: process.argv.slice(1).join(" "), token };
-  try {
-    await writeFile(lockPath, JSON.stringify(owner), { flag: "wx" });
-  } catch (err) {
-    if (errCode(err) !== "EEXIST") return `thread: cannot create ${lockPath}: ${errText(err)}`;
-    let who = "owner unknown";
-    try {
-      const held = JSON.parse(await readFile(lockPath, "utf8")) as { pid: number; host: string; started_at: string };
-      who = `pid ${held.pid} on ${held.host} since ${held.started_at}`;
-    } catch { /* unreadable owner file: keep the generic text */ }
-    return `thread: writer lock held (${who}): ${lockPath}. If no writer remains, delete it by hand.`;
-  }
-  return {
-    release: async () => {
-      try {
-        if ((JSON.parse(await readFile(lockPath, "utf8")) as { token: string }).token === token) await unlink(lockPath);
-      } catch { /* already gone or replaced: not ours to remove */ }
-    },
-  };
-}
-
-// Installs the ignore rule for reserved temp names and verifies it works.
-async function ensureIgnore(agentsPath: string): Promise<string | null> {
-  const file = path.join(agentsPath, ".gitignore");
-  let text = "";
-  try {
-    text = await readFile(file, "utf8");
-  } catch (err) {
-    if (errCode(err) !== "ENOENT") return `thread: cannot read ${file}: ${errText(err)}`;
-  }
-  if (!text.split("\n").includes(IGNORE_RULE)) {
-    await writeFile(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${IGNORE_RULE}\n`);
-  }
-  const probe = `${THREADS_DIR}/${TEMP_PREFIX}probe`;
-  if ((await git(["check-ignore", "-q", "--", probe], agentsPath)).code !== 0) {
-    return `thread: ${IGNORE_RULE} is not effective in ${agentsPath}; fix .gitignore by hand, then retry`;
-  }
-  const tracked = await git(["ls-files", "--", `${THREADS_DIR}/${TEMP_PREFIX}*`], agentsPath);
-  if (tracked.stdout !== "") return `thread: reserved temp files are tracked (${tracked.stdout.split("\n").join(", ")}); untrack them by hand, then retry`;
-  return null;
-}
-
-// `stale` lists references that name a thread by an old phrase; `records` already point at the current ids.
-export async function withMutation(env: StoreEnv, fn: (records: Records, stale: Problem[]) => Promise<WriteResult>): Promise<WriteResult> {
+// Protocol steps 1, 2 and 6: lock, load and validate, release. The operation then decides
+// (step 3), prepares (step 4) and publishes (step 5). Refs are resolved here, under the
+// lock, never from an earlier read.
+export async function withMutation(env: StoreEnv, fn: (m: Mutation) => Promise<WriteResult>): Promise<WriteResult> {
+  await env.hooks?.beforeLock?.();
   const lock = await acquireLock(env.agentsPath);
   if (typeof lock === "string") return failed(1, lock);
   try {
-    const ignoreError = await ensureIgnore(env.agentsPath);
-    if (ignoreError) return failed(1, ignoreError);
     const { records, problems, stale } = await loadThreads(env.agentsPath);
     const all = [...problems, ...graphProblems(records)];
     if (all.length > 0) {
       return failed(1, ...all.map((p) => `${p.file}: ${p.message}; no records changed. Repair the file by hand, then retry.`));
     }
-    return await fn(records, stale);
+    const notices: string[] = [];
+    const m: Mutation = {
+      env, records, stale, prepared: false,
+      resolve: (refs) => resolveNamed(refs, records, env.names ?? [], notices),
+      prepare: async () => {
+        if (m.prepared) return null;
+        await env.hooks?.beforePrepare?.();
+        const error = await prepareWrites(env.agentsPath);
+        if (error) return failed(1, error);
+        m.prepared = true;
+        return null;
+      },
+    };
+    const result = await fn(m);
+    return notices.length > 0 ? { ...result, notices } : result;
   } finally {
     await lock.release();
   }
@@ -104,21 +86,35 @@ function postProblems(records: Records, record: ThreadRecord, body: string): str
 export const tempPath = (agentsPath: string, id: string): string =>
   path.join(agentsPath, THREADS_DIR, `${TEMP_PREFIX}${id}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
 
+// Every reserved temp file is created here, so none can exist before `prepare` has run.
+export async function writeTemp(m: Mutation, tmp: string, text: string): Promise<void> {
+  if (!m.prepared) throw new Error("thread: a temp file was requested before the write was prepared");
+  await writeFile(tmp, text, { flag: "wx" });
+}
+
+// `input.parent` and `input.blockedBy` are refs as typed. They resolve against the graph
+// loaded under the writer lock.
 export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteResult> {
-  return withMutation(env, async (records) => {
-    await mkdir(path.join(env.agentsPath, THREADS_DIR), { recursive: true });
+  return withMutation(env, async (m) => {
+    const { records } = m;
+    const refs = m.resolve({ parent: input.parent === undefined ? [] : [input.parent], blockedBy: input.blockedBy ?? [] });
+    if (typeof refs === "string") return failed(1, refs);
+    const resolved: CreateInput = { ...input, parent: refs.parent[0], blockedBy: refs.blockedBy };
+
     const unlinkTemp = env.hooks?.unlink ?? unlink;
     const candidates = env.hooks?.newId ? Array.from({ length: 10 }, env.hooks.newId) : candidateIds(input.title, records.keys(), new Date(), input.slug);
     for (const id of candidates) {
       if (records.has(id)) continue;
-      const op = applyCreate(id, input);
+      const op = applyCreate(id, resolved);
       if (!op.ok) return failed(op.refusal.code, op.refusal.message);
       const problems = postProblems(records, op.record, op.body);
       if (problems.length > 0) return failed(1, ...problems);
 
+      const refusal = await m.prepare();
+      if (refusal) return refusal;
       const tmp = tempPath(env.agentsPath, id);
       const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
-      await writeFile(tmp, serializeThread(op.record, op.body), { flag: "wx" });
+      await writeTemp(m, tmp, serializeThread(op.record, op.body));
       try {
         await env.hooks?.beforeLink?.(final);
         await link(tmp, final); // publishes a complete record; refuses an existing path
@@ -140,15 +136,16 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
   });
 }
 
-const staleFailure = (id: string): WriteResult =>
+export const staleFailure = (id: string): WriteResult =>
   failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry if the change still applies`);
 
 // Replaces one existing record file with a complete new version, unless the file no longer has
-// the hash it was read with. Returns null on success.
-export async function replaceRecord(env: StoreEnv, id: string, record: ThreadRecord, body: string, readHash: string): Promise<WriteResult | null> {
+// the hash it was read with. Returns null on success. The mutation must be prepared.
+export async function replaceRecord(m: Mutation, id: string, record: ThreadRecord, body: string, readHash: string): Promise<WriteResult | null> {
+  const { env } = m;
   const final = path.join(env.agentsPath, THREADS_DIR, `${id}.md`);
   const tmp = tempPath(env.agentsPath, id);
-  await writeFile(tmp, serializeThread(record, body), { flag: "wx" });
+  await writeTemp(m, tmp, serializeThread(record, body));
   try {
     await env.hooks?.beforeRecheck?.();
     let current: string | null = null;
@@ -168,22 +165,40 @@ export async function replaceRecord(env: StoreEnv, id: string, record: ThreadRec
   return null;
 }
 
-export function updateThread(
+export interface UpdateOptions<R extends Record<string, string[]>> {
+  expect?: string;
+  refs?: { [K in keyof R]: string[] }; // relationship refs as typed; resolved under the lock, in key order
+  // A usage conflict among the resolved refs. It runs after resolution and before `expect`.
+  check?: (refs: R) => Refusal | null;
+}
+
+// `ref` and `opts.refs` are refs as typed, resolved against the graph loaded under the writer
+// lock. The result's `id` is the thread that was resolved and written.
+export function updateThread<R extends Record<string, string[]> = Record<string, string[]>>(
   env: StoreEnv,
-  id: string,
-  op: (target: { record: ThreadRecord; body: string; hash: string }, records: Records) => OpResult | Promise<OpResult>,
-  opts: { expect?: string } = {},
+  ref: string,
+  op: (target: { record: ThreadRecord; body: string; hash: string }, records: Records, refs: R) => OpResult | Promise<OpResult>,
+  opts: UpdateOptions<R> = {},
 ): Promise<WriteResult> {
-  return withMutation(env, async (records) => {
-    const target = records.get(id);
-    if (!target) return failed(1, `unknown thread: ${id}`);
+  return withMutation(env, async (m) => {
+    const named = m.resolve({ target: [ref] });
+    if (typeof named === "string") return failed(1, named);
+    const id = named.target[0];
+    const refs = m.resolve(opts.refs ?? {}) as R | string;
+    if (typeof refs === "string") return failed(1, refs);
+    const conflict = opts.check?.(refs);
+    if (conflict) return failed(conflict.code, conflict.message);
+
+    const target = m.records.get(id)!;
     if (opts.expect !== undefined && opts.expect !== target.hash) return staleFailure(id);
 
-    const result = await op(target, records);
+    const result = await op(target, m.records, refs);
     if (!result.ok) return failed(result.refusal.code, result.refusal.message);
-    const problems = postProblems(records, result.record, result.body);
+    const problems = postProblems(m.records, result.record, result.body);
     if (problems.length > 0) return failed(1, ...problems);
 
-    return (await replaceRecord(env, id, result.record, result.body, target.hash)) ?? { ok: true, id, warnings: [] };
+    const refusal = await m.prepare();
+    if (refusal) return refusal;
+    return (await replaceRecord(m, id, result.record, result.body, target.hash)) ?? { ok: true, id, warnings: [] };
   });
 }

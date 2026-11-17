@@ -2,8 +2,9 @@
 
 import type { Context, Parsed } from "../cli-core";
 import { graphProblems, loadThreads, resolveRef, type Problem, type Records, type Resolved } from "../thread-graph";
+import { renamedNotice } from "../thread-resolve";
 import { resolveThreadProject, type ThreadProject } from "../thread-project";
-import type { WriteResult } from "../thread-store";
+import type { StoreEnv, WriteResult } from "../thread-store";
 
 export type Values = Parsed["values"];
 export const str = (v: Values, key: string): string | undefined => v[key] as string | undefined;
@@ -11,12 +12,24 @@ export const many = (v: Values, key: string): string[] => (v[key] as string[] | 
 
 export interface Opened { p: ThreadProject; records: Records; problems: Problem[] }
 
-export async function open(v: Values, ctx: Context): Promise<Opened | number> {
+// Selects the project. Mutation handlers stop here: they hand raw refs to the store, which
+// loads and resolves under the writer lock. A number is an exit code.
+export async function openProject(v: Values, ctx: Context): Promise<ThreadProject | number> {
   const p = await resolveThreadProject(ctx.marrowHome, str(v, "project"), ctx.cwd);
   if (typeof p === "string") {
     console.error(p);
     return 1;
   }
+  return p;
+}
+
+// The store environment for a project: where to write and which project names a ref may carry.
+export const storeEnv = (p: ThreadProject): StoreEnv => ({ agentsPath: p.agentsPath, names: p.names });
+
+// Reads load without the writer lock.
+export async function open(v: Values, ctx: Context): Promise<Opened | number> {
+  const p = await openProject(v, ctx);
+  if (typeof p === "number") return p;
   const { records, problems } = await loadThreads(p.agentsPath);
   return { p, records, problems: [...problems, ...graphProblems(records)] };
 }
@@ -28,9 +41,9 @@ export function incomplete(problems: Problem[]): number {
   return 1;
 }
 
-// A ref that matched by prefix after its phrase changed says so, so the old spelling gets fixed.
 export function noteRenamed(r: Resolved): void {
-  if ("id" in r && r.renamedFrom) console.error(`thread: ${r.renamedFrom} is now ${r.id}`);
+  const notice = renamedNotice(r);
+  if (notice) console.error(notice);
 }
 
 export function resolveAll(refs: string[], o: Opened): string[] | string {
@@ -44,21 +57,14 @@ export function resolveAll(refs: string[], o: Opened): string[] | string {
   return ids;
 }
 
-// Resolves refs by field name, so handlers never recover meaning from list positions.
-// A supplied empty string is a ref like any other and fails as an unknown thread.
-export function resolveNamed<K extends string>(refs: Record<K, string[]>, o: Opened): Record<K, string[]> | string {
-  const out = {} as Record<K, string[]>;
-  for (const key of Object.keys(refs) as K[]) {
-    const ids = resolveAll(refs[key], o);
-    if (typeof ids === "string") return ids;
-    out[key] = ids;
-  }
-  return out;
-}
-
 export const one = (s: string | undefined): string[] => (s === undefined ? [] : [s]);
 
+export function printNotices(result: WriteResult): void {
+  for (const n of result.notices ?? []) console.error(n);
+}
+
 export function finish(result: WriteResult, success: string): number {
+  printNotices(result);
   if (!result.ok) {
     for (const m of result.messages) console.error(m);
     return result.code;

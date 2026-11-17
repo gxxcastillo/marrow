@@ -1,0 +1,35 @@
+// Preparing a project for temp files and publication. Protocol: spec/cli.md -> thread ->
+// Write protocol, step 4. Runs once per mutation, after validation and before the first
+// reserved temp file. This is the only place that changes `.gitignore` or creates `threads/`.
+
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { git } from "./git";
+import { TEMP_PREFIX, THREADS_DIR } from "./thread-graph";
+import { errCode, errText } from "./thread-errors";
+
+const IGNORE_RULE = `/${THREADS_DIR}/${TEMP_PREFIX}*`;
+
+// Installs the ignore rule for reserved temp names, verifies it works and that no reserved
+// path is tracked, then creates `threads/`. A string result is an error message. The
+// directory comes last so a refusal here does not create it.
+export async function prepareWrites(agentsPath: string): Promise<string | null> {
+  const file = path.join(agentsPath, ".gitignore");
+  let text = "";
+  try {
+    text = await readFile(file, "utf8");
+  } catch (err) {
+    if (errCode(err) !== "ENOENT") return `thread: cannot read ${file}: ${errText(err)}`;
+  }
+  if (!text.split("\n").includes(IGNORE_RULE)) {
+    await writeFile(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${IGNORE_RULE}\n`);
+  }
+  const probe = `${THREADS_DIR}/${TEMP_PREFIX}probe`;
+  if ((await git(["check-ignore", "-q", "--", probe], agentsPath)).code !== 0) {
+    return `thread: ${IGNORE_RULE} is not effective in ${agentsPath}; fix .gitignore by hand, then retry`;
+  }
+  const tracked = await git(["ls-files", "--", `${THREADS_DIR}/${TEMP_PREFIX}*`], agentsPath);
+  if (tracked.stdout !== "") return `thread: reserved temp files are tracked (${tracked.stdout.split("\n").join(", ")}); untrack them by hand, then retry`;
+  await mkdir(path.join(agentsPath, THREADS_DIR), { recursive: true });
+  return null;
+}

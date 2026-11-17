@@ -7,6 +7,7 @@ import { loadThreads } from "../src/thread-graph";
 import { titleWords } from "../src/thread-id";
 import { addProjectWorktree, makeFixture, setTestIdentity, type Fixture } from "./fixtures";
 import { captureLogs } from "./helpers";
+import { footprint, seedThread } from "./thread-seed";
 
 let fx: Fixture;
 let agents: string;
@@ -461,5 +462,193 @@ describe("status, doctor, and sync", () => {
     expect(refused.code).toBe(2);
     expect(refused.errLines.join("\n")).toContain("the title has no usable words for an id; pass --slug");
     expect(await created("The of a", "--slug", "placeholder")).toMatch(/^[a-hjkmnp-tv-z]{2}\d{3}-placeholder$/);
+  });
+});
+
+// Mutations load, resolve refs, and validate under the writer lock, and prepare the ignore rule
+// last (spec/cli.md -> thread -> Write protocol). A refused command changes nothing.
+describe("refusals leave the project unchanged", () => {
+  const RULE = "/threads/.tmp-*\n";
+  const seedGraph = async () => {
+    await seedThread(agents, "aa100-alpha");
+    await seedThread(agents, "ab101-child", "Child", { parent: "aa100-alpha" });
+    await seedThread(agents, "ac102-closed", "Closed", { status: "closed" });
+    await seedThread(agents, "ad103-user", "User", { userBlocker: "ask" });
+    await seedThread(agents, "ba200-other", "Other");
+    await seedThread(agents, "ae104-twin", "Twin");
+    await seedThread(agents, "ae104-twin2", "Twin two");
+  };
+  const zeros = "0".repeat(64);
+  const REFUSED: Array<[string, string[], number]> = [
+    ["create with an unknown parent", ["create", "X", "--parent", "zz999"], 1],
+    ["create with an ambiguous blocker", ["create", "X", "--blocked-by", "ae104"], 1],
+    ["set of an unknown thread", ["set", "zz999", "--title", "X"], 1],
+    ["set of an ambiguous prefix", ["set", "ae104", "--title", "X"], 1],
+    ["set with a stale --expect", ["set", "ba200", "--title", "X", "--expect", zeros], 3],
+    ["set active with a user blocker", ["set", "ad103", "--status", "active"], 1],
+    ["set --status closed", ["set", "ba200", "--status", "closed"], 2],
+    ["a blocker to add and to remove", ["set", "ba200", "--add-blocker", "aa100", "--remove-blocker", "aa100-alpha"], 2],
+    ["a blocker conflict with a stale --expect", ["set", "ba200", "--add-blocker", "aa100", "--remove-blocker", "aa100-alpha", "--expect", zeros], 2],
+    ["a parent cycle", ["set", "aa100", "--parent", "ab101"], 1],
+    ["close with an unfinished child", ["close", "aa100", "--kind", "completed", "--reason", "r"], 1],
+    ["close of a closed thread", ["close", "ac102", "--kind", "completed", "--reason", "r"], 1],
+    ["close with a stale --expect", ["close", "ba200", "--kind", "completed", "--reason", "r", "--expect", zeros], 3],
+    ["close duplicate of an unknown thread", ["close", "ba200", "--kind", "duplicate", "--reason", "r", "--duplicate-of", "zz999"], 1],
+    ["rename of an unknown thread", ["rename", "zz999", "x"], 1],
+    ["rename to the current phrase", ["rename", "aa100", "alpha"], 1],
+    ["rename with a stale --expect", ["rename", "aa100", "beta", "--expect", zeros], 3],
+  ];
+
+  for (const [label, gitignore] of [["no .gitignore", null], ["a custom .gitignore without a final newline", "scratch/"]] as const) {
+    test(`with ${label}, refused commands leave .gitignore, records, and threads/ untouched`, async () => {
+      await seedGraph();
+      if (gitignore !== null) await writeFile(path.join(agents, ".gitignore"), gitignore);
+      const before = await footprint(agents);
+      for (const [name, args, code] of REFUSED) {
+        const r = await thread(...args);
+        expect({ name, code: r.code, out: r.outLines }).toEqual({ name, code, out: [] });
+        expect({ name, ...(await footprint(agents)) }).toEqual({ name, ...before });
+      }
+      expect((await thread("tidy")).outLines).toEqual(["no stale references"]);
+      expect(await footprint(agents)).toEqual(before);
+    });
+  }
+
+  test("a usage conflict between resolved blockers beats a stale --expect; a stale --expect beats an operation refusal", async () => {
+    await seedGraph();
+    const conflict = await thread("set", "ba200", "--add-blocker", "aa100", "--remove-blocker", "aa100-alpha", "--expect", zeros);
+    expect(conflict.code).toBe(2);
+    expect(conflict.errLines.join("\n")).toContain("--add-blocker and --remove-blocker conflict for aa100-alpha");
+    expect(conflict.errLines.join("\n")).toContain("usage: marrow thread set <ref>");
+    expect((await thread("set", "ad103", "--status", "active", "--expect", zeros)).code).toBe(3);
+    // Resolution comes first: an unknown ref is exit 1 even beside a conflict on other refs.
+    expect((await thread("set", "ba200", "--add-blocker", "aa100", "--remove-blocker", "aa100-alpha", "--add-blocker", "zz999")).code).toBe(1);
+  });
+
+  test("an invalid first create does not create threads/", async () => {
+    const before = await footprint(agents);
+    expect(before).toEqual({ gitignore: null, threads: null });
+    for (const args of [["create", "X", "--parent", "zz999"], ["create", "X", "--blocked-by", ""]]) expect((await thread(...args)).code).toBe(1);
+    expect(await footprint(agents)).toEqual(before);
+  });
+
+  test("an invalid record blocks every verb before the rule is installed", async () => {
+    await seedGraph();
+    await writeFile(file("aa990-bad-record"), "not a record\n");
+    const before = await footprint(agents);
+    for (const args of [["create", "X"], ["set", "ba200", "--title", "X"], ["close", "ba200", "--kind", "completed", "--reason", "r"], ["rename", "ba200", "x"], ["tidy"]]) {
+      const r = await thread(...args);
+      expect({ args, code: r.code }).toEqual({ args, code: 1 });
+      expect(r.errLines.join("\n")).toContain("no records changed. Repair the file by hand, then retry.");
+    }
+    expect(await footprint(agents)).toEqual(before);
+  });
+
+  test("the first successful set, close, rename, create, or stale-reference tidy installs the rule once", async () => {
+    const first = async (args: string[]) => {
+      const r = await thread(...args);
+      expect({ args, code: r.code }).toEqual({ args, code: 0 });
+      expect((await footprint(agents)).gitignore).toBe(RULE);
+    };
+    await seedGraph();
+    await first(["set", "ba200", "--title", "Retitled"]);
+    await thread("set", "ba200", "--title", "Again");
+    expect((await footprint(agents)).gitignore).toBe(RULE);
+
+    for (const [args, seed] of [
+      [["close", "ba200", "--kind", "completed", "--reason", "done"], async () => seedThread(agents, "ba200-other")],
+      [["rename", "ba200", "renamed"], async () => seedThread(agents, "ba200-other")],
+      [["create", "Fresh", "--slug", "fresh"], async () => undefined],
+    ] as const) {
+      await rm(path.join(agents, ".gitignore"));
+      await rm(path.join(agents, "threads"), { recursive: true });
+      await seed();
+      await first([...args]);
+    }
+
+    await rm(path.join(agents, ".gitignore"));
+    await rm(path.join(agents, "threads"), { recursive: true });
+    await seedThread(agents, "aa100-alpha");
+    await seedThread(agents, "ab101-dep", "Dep", { blockedBy: ["aa100-alpha"] });
+    await rm(file("aa100-alpha"));
+    await seedThread(agents, "aa100-beta", "Alpha");
+    await first(["tidy"]);
+  });
+});
+
+describe("refs resolve under the lock", () => {
+  test("an old phrase resolves to the renamed thread: notice on stderr, output names the real id", async () => {
+    await seedThread(agents, "aa100-beta", "Beta");
+    await seedThread(agents, "ba200-dep", "Dep");
+    const note = "thread: aa100-alpha is now aa100-beta";
+    const set = await thread("set", "aa100-alpha", "--title", "Retitled");
+    expect(set).toMatchObject({ code: 0, outLines: ["updated proj#aa100-beta"], errLines: [note] });
+
+    const block = await thread("set", "ba200", "--add-blocker", "aa100-alpha");
+    expect(block).toMatchObject({ code: 0, outLines: ["updated proj#ba200-dep"], errLines: [note] });
+    expect((await jsonOf("show", "ba200")).record.blocked_by).toEqual(["aa100-beta"]);
+
+    const stale = await thread("set", "aa100-alpha", "--title", "Nope", "--expect", "0".repeat(64));
+    expect(stale.code).toBe(3);
+    expect(stale.errLines[0]).toBe(note);
+
+    const closed = await thread("close", "aa100-alpha", "--kind", "completed", "--reason", "done");
+    expect(closed).toMatchObject({ code: 0, outLines: ["closed proj#aa100-beta"], errLines: [note] });
+  });
+
+  test("create and rename report ids they resolved themselves", async () => {
+    await seedThread(agents, "aa100-beta", "Beta");
+    const child = await thread("create", "Child", "--slug", "child", "--parent", "proj#aa100-alpha");
+    expect(child.code).toBe(0);
+    expect(child.errLines).toEqual(["thread: aa100-alpha is now aa100-beta"]);
+    const childId = child.outLines[0].replace("created proj#", "");
+    expect((await jsonOf("show", childId)).record.parent).toBe("aa100-beta");
+
+    const renamed = await thread("rename", "proj#aa100-alpha", "gamma");
+    expect(renamed.outLines).toEqual(["renamed proj#aa100-beta to proj#aa100-gamma (updated references in 1)"]);
+    expect(renamed.errLines).toEqual(["thread: aa100-alpha is now aa100-beta"]);
+  });
+
+  test("a usage refusal from the store still reports the notice for a ref resolved through an old phrase", async () => {
+    await seedThread(agents, "aa100-beta", "The of a");
+    await seedThread(agents, "ba200-dep", "Dep");
+    const note = "thread: aa100-alpha is now aa100-beta";
+    const before = await footprint(agents);
+
+    const set = await thread("set", "ba200", "--add-blocker", "aa100-alpha", "--remove-blocker", "aa100-beta");
+    expect(set.code).toBe(2);
+    expect(set.outLines).toEqual([]);
+    expect(set.errLines[0]).toBe(note);
+    expect(set.errLines.join("\n")).toContain("conflict");
+    expect(set.errLines.join("\n")).toContain("usage: marrow thread set <ref>");
+
+    const rename = await thread("rename", "aa100-alpha");
+    expect(rename.code).toBe(2);
+    expect(rename.outLines).toEqual([]);
+    expect(rename.errLines[0]).toBe(note);
+    expect(rename.errLines.join("\n")).toContain("the title has no usable words for a phrase; pass one");
+    expect(rename.errLines.join("\n")).toContain("usage: marrow thread rename <ref>");
+    expect(await footprint(agents)).toEqual(before);
+  });
+
+  test("a project-qualified ref for another project, and an ambiguous prefix, are refused with exit 1", async () => {
+    await seedThread(agents, "aa100-alpha");
+    await seedThread(agents, "aa100-copy");
+    const wrong = await thread("set", "other#aa100-alpha", "--title", "X");
+    expect(wrong.code).toBe(1);
+    expect(wrong.errLines.join("\n")).toContain("names a different project");
+    const ambiguous = await thread("set", "aa100", "--title", "X");
+    expect(ambiguous.code).toBe(1);
+    expect(ambiguous.errLines.join("\n")).toContain("ambiguous ref aa100: matches aa100-alpha, aa100-copy");
+  });
+
+  test("rename with no phrase and a title without usable words is a usage error, and writes nothing", async () => {
+    await seedThread(agents, "aa100-stop", "The of a");
+    const before = await footprint(agents);
+    const r = await thread("rename", "aa100");
+    expect(r.code).toBe(2);
+    expect(r.errLines.join("\n")).toContain("the title has no usable words for a phrase; pass one");
+    expect(r.errLines.join("\n")).toContain("usage: marrow thread rename <ref>");
+    expect(await footprint(agents)).toEqual(before);
   });
 });

@@ -139,7 +139,9 @@ needs an adoption-style backup tarball.
   recheck the target's hash immediately before an atomic rename. A save by another
   process between that recheck and the rename is overwritten. The writer lock
   coordinates marrow processes on one machine only, readers are not locked, and no
-  fsync or multi-record transaction is attempted. Divergent histories from separate
+  fsync or multi-record transaction is attempted. A write that fails after validation, such as
+  on a hash mismatch at that final check, can leave the `.gitignore` ignore rule and
+  `threads/` behind; nothing rolls them back. Divergent histories from separate
   machines stay manual reconciliation, with no history rewrite (see above).
   `cli.md` → `thread` has the protocol.
 - **No credential handling.** marrow stores and moves plain files; it has no concept of

@@ -127,7 +127,12 @@ marrow/
 │   ├── thread-record.ts     # thread metadata block: fields, parse, serialize
 │   ├── thread-graph.ts      # loading threads/, graph validation, derived views
 │   ├── thread-ops.ts        # create/set/close as pure record transforms
-│   ├── thread-store.ts      # writer lock, ignore rule, link/rename publication
+│   ├── thread-store.ts      # locked load, validation, ref resolution; link/rename publication
+│   ├── thread-lock.ts       # the writer lock
+│   ├── thread-prepare.ts    # ignore rule and threads/ directory, after validation
+│   ├── thread-resolve.ts    # refs resolved under the lock, with stale-phrase notices
+│   ├── thread-rename.ts     # rename and tidy
+│   ├── thread-errors.ts     # error-text helpers for the writer modules
 │   ├── thread-project.ts    # --project / cwd project selection for thread
 │   ├── thread-view.ts       # text and JSON renderings of threads
 │   ├── vault.ts             # vault initialization and landing branch
