@@ -35,7 +35,9 @@ export async function setTestIdentity(dir: string): Promise<void> {
 // tool root (for templates/CONVENTION.md resolution) and a fake bare vault
 // (MARROW_HOME) with its own file://-backed bare origin, plus explicit project
 // paths. Tests never touch real project repos or the configured default vault.
-export async function makeFixture(): Promise<Fixture> {
+// `vaultIdentity: false` builds a vault with no git identity of its own, for tests of the
+// missing-identity preflight (pair it with an isolated git environment).
+export async function makeFixture(opts: { vaultIdentity?: boolean } = {}): Promise<Fixture> {
   const root = await mkdtemp(path.join(tmpdir(), "marrow-test-"));
   const toolRoot = path.join(root, "tool");
   const marrowHome = path.join(root, "marrow-home");
@@ -59,7 +61,7 @@ export async function makeFixture(): Promise<Fixture> {
   await git(["init", "-q", "--bare", "-b", "main"], vault);
   // Worktrees created from this bare repo (by test helpers and by attachCommand
   // itself) inherit its config when they have none of their own.
-  await setTestIdentity(vault);
+  if (opts.vaultIdentity !== false) await setTestIdentity(vault);
 
   await git(["init", "-q", "--bare", "-b", "main", bareOrigin], root);
   await git(["remote", "add", "origin", bareOrigin], vault);

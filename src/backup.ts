@@ -2,7 +2,7 @@
 // out of src/commands/attach.ts to stay under that file's line budget.
 
 import { existsSync } from "node:fs";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { run } from "./git";
 
@@ -37,4 +37,17 @@ export async function backupAgents(projectDir: string, projectName: string, marr
   const listed = await run("tar", ["-tzf", tarball], marrowHome);
   if (listed.code !== 0 || listed.stdout === "") throw new BackupError("backup tarball failed to list, aborting");
   return tarball;
+}
+
+// File count and total size under `dir`, optionally skipping `.git` entries — the before/after
+// snapshot `attach` compares to detect content loss.
+export async function walk(dir: string, excludeGit = false): Promise<{ count: number; size: number }> {
+  let count = 0, size = 0;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (excludeGit && entry.name === ".git") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) { const sub = await walk(full, excludeGit); count += sub.count; size += sub.size; }
+    else { count += 1; size += (await stat(full)).size; }
+  }
+  return { count, size };
 }

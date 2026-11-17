@@ -6,6 +6,7 @@ import { MIN_GIT_MAJOR, MIN_GIT_MINOR, aheadBehind, git, gitTooOld, gitVersion, 
 import { clearProgress, countLabel, showProgress } from "../format";
 import { originUrl, verifyOriginReachable, verifyPrivateVisibility } from "../remote";
 import { unattachedBranches } from "../vault";
+import { identityFailure } from "../vault-identity";
 
 const UNPUSHED_WARN_THRESHOLD = 20;
 const STALE_BACKUP_DAYS = 30;
@@ -52,6 +53,13 @@ export async function doctorCommand(marrowHome: string, toolRoot: string, opts: 
   }
 
   const vault = vaultDir(marrowHome);
+  // Inspected with `git var`, never by writing a test commit. Without an identity
+  // `attach` and `sync` cannot commit.
+  if (existsSync(vault)) {
+    const identity = await identityFailure(vault);
+    if (identity) fail(identity);
+    else ok("git author and committer identity usable in the vault");
+  }
   const worktrees = await listProjectWorktrees(vault);
   // A registered worktree whose directory is gone can't be filesystem-checked
   // (ignore state, identity, ahead/behind all shell out with its path as cwd,

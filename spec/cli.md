@@ -336,6 +336,31 @@ so this aborts instead and names `marrow detach <branch>` as the remediation. Th
 applies when the branch is already attached at a different path whose directory is missing.
 An ordinary `.agents/` plus an existing branch, a different worktree at the path, or the
 same branch attached (and present) elsewhere on this machine aborts without mutation.
+
+**Git identity precondition.** After the fetch and after the target is validated, and
+before any mode runs or any parent file changes, `attach` checks that git can resolve both
+an author and a committer identity in the vault: `git var GIT_AUTHOR_IDENT` and `git var
+GIT_COMMITTER_IDENT`, run in `<MARROW_HOME>/vault.git`. Git's own sources apply (vault,
+global and system config; `GIT_AUTHOR_*` and `GIT_COMMITTER_*` environment variables;
+`user.useConfigOnly`). Global `user.name` and `user.email` are not required. marrow never
+copies an identity from the project's repository and never writes one. The check applies
+to every successful mode, including reattachment and an already-managed project, and
+under `--dry-run`. An invalid target keeps its own error: the identity check does not run
+for a target that fails validation. When a role cannot be resolved, `attach` exits `1`
+before creating the project directory, ignore rule, backup, branch, worktree, or any
+parent file. The message on stderr names the vault, names the failing role (`author`,
+`committer`, or `author and committer`), states that git config in the project does not
+apply to the vault, and gives `git -C '<vault>' config user.name "Your Name"` and `git -C
+'<vault>' config user.email "you@example.com"` with the vault path shell-quoted. It prints
+no identity values and suggests no deletion or discard.
+
+To finish an attachment that an earlier marrow version left uncommitted after a missing
+identity (the worktree exists and its files are staged or untracked), do not delete
+anything: configure the vault identity as above, run `marrow sync <id>` to commit the
+retained files, then re-run `marrow attach <project-path> [--id <id>]` with the original
+arguments. `attach` then reports the project as already managed and completes the parent
+project footprint. marrow performs no automatic cleanup or retry.
+
 The existing-branch reattachment mode never regenerates or rewrites the persistence
 block itself, and by itself never writes a README, commits, or pushes. The one exception
 is downstream of the parent-instruction-block step below: when that step adds or updates
@@ -454,7 +479,7 @@ a message on stderr and exit `1`, `--dry-run` included):
 | tracked (in the parent repo's index) | **abort**           | prints the exact untracking steps (`git rm -r --cached .agents`, add `.gitignore`, commit) and tells the user to re-run `attach` after — this is a manual, attended step; see `safety.md`                                            |
 | not a git repository                 | **abort**           | reports that the parent directory isn't a git repo                                                                                                                                                                                |
 
-**`--dry-run`**: runs preconditions and the `.gitignore`-state check (reporting what it
+**`--dry-run`**: runs preconditions (including the git identity precondition above) and the `.gitignore`-state check (reporting what it
 _would_ append, without writing), prints `would attach <project> to marrow` with `project`,
 `location`, and `key` fields, prints the planned adopt mode, then runs the parent config
 checks described above and exits `0`. It does not write project files, alter the worktree
@@ -634,6 +659,7 @@ project are summarized as one `OK` line rather than one per project. Output ends
 | Check                                                                                                                                                                                                                         | Result on failure                                                                                                                                                       |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `git --version` is at least 2.42, the release that added `git worktree add --orphan`                                                                                                                                         | FAIL below 2.42 — `attach` and `publish` cannot run at all. WARN if the version string cannot be parsed, so an exotic build is never blocked. Checked first, before any vault finding |
+| `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` both resolve in `<MARROW_HOME>/vault.git`. Inspection only: no test commit is written, and the vault's refs are unchanged. An empty vault with a usable identity passes | FAIL — marrow cannot commit. Names the vault and failing role and gives the `git -C '<vault>' config user.name`/`user.email` commands |
 | Every locally registered worktree is named `.agents`                                                                                                                                                                          | FAIL                                                                                                                                                                    |
 | Every registered worktree's directory still exists on disk                                                                                                                                                                    | WARN per missing worktree, naming the path and `marrow detach <branch>` as the remediation |
 | Project branches in the vault with no worktree on this machine are listed by name                                                                                                                                            | Never fails — reported as an `OK` line. Attaching a subset is a deliberate choice, not drift; it is surfaced only because it bounds what `grep` and `status` can see    |

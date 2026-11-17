@@ -4,11 +4,12 @@ import path from "node:path";
 import { ensureAgentMemoryDisabled } from "../agent-config";
 import { ensureClaudeRedirect } from "../claude-redirect";
 import { resolveIdentity } from "../identity";
-import { backupAgents } from "../backup";
+import { backupAgents, walk } from "../backup";
 import { git, hasOrigin, listProjectWorktrees, vaultDir } from "../git";
 import { ensureIgnored, gitignoreState, trackedMessage, type IgnoreState } from "../gitignore";
 import { ensureCurrentState, hasCurrentState, writeMemoryFiles } from "../memory-files";
 import { ensureAgentsBlock } from "../project";
+import { requireVaultIdentity } from "../vault-identity";
 
 export interface AttachOptions { dryRun?: boolean; id?: string }
 class AttachAbort extends Error {}
@@ -42,16 +43,6 @@ function printVaultSync(pushed: "pushed" | "not-pushed", branch: string): void {
   console.log(pushed === "pushed" ? `vault: pushed origin/${branch}` : "vault: not pushed (no origin configured)");
 }
 
-async function walk(dir: string, excludeGit = false): Promise<{ count: number; size: number }> {
-  let count = 0, size = 0;
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (excludeGit && entry.name === ".git") continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) { const sub = await walk(full, excludeGit); count += sub.count; size += sub.size; }
-    else { count += 1; size += (await stat(full)).size; }
-  }
-  return { count, size };
-}
 async function fetchVault(t: Target): Promise<void> {
   if (!(await hasOrigin(t.vault))) return;
   const res = await git(["fetch", "--prune", "origin"], t.vault);
@@ -239,7 +230,11 @@ export async function attachCommand(projectArg: string, opts: AttachOptions, mar
   try {
     const inspection = await inspectAttach(projectArg, opts, marrowHome, toolRoot);
     const dryRun = opts.dryRun === true;
-    const code = await executePlan(planAttach(inspection), dryRun);
+    const plan = planAttach(inspection);
+    // Before any plan runs or parent file changes, after plan validation so an invalid
+    // target keeps its own error. Every successful path, dry-run included, can commit.
+    if (plan.kind !== "error") await requireVaultIdentity(inspection.target.vault);
+    const code = await executePlan(plan, dryRun);
     if (code === 0) {
       const settingsChanged = await ensureAgentMemoryDisabled(inspection.target.projectDir, dryRun);
       const instructionsChanged = await ensureAgentsBlock(toolRoot, inspection.target.projectDir, inspection.target.agentsPath, inspection.target.name, dryRun);
