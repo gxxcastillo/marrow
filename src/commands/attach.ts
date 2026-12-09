@@ -237,12 +237,23 @@ export async function attachCommand(projectArg: string, opts: AttachOptions, mar
     const code = await executePlan(plan, dryRun);
     if (code === 0) {
       const settingsChanged = await ensureAgentMemoryDisabled(inspection.target.projectDir, dryRun);
-      const instructionsChanged = await ensureAgentsBlock(toolRoot, inspection.target.projectDir, inspection.target.agentsPath, inspection.target.name, dryRun);
-      if (instructionsChanged) await commitLedgerIfChanged(inspection.target);
+      const t = inspection.target;
+      const instructionsChanged = await ensureAgentsBlock(toolRoot, t.projectDir, t.agentsPath, t.name, dryRun);
+      if (!dryRun && instructionsChanged) await commitLedgerIfChanged(t);
       const redirectChanged = await ensureClaudeRedirect(toolRoot, inspection.target.projectDir, dryRun);
-      if (settingsChanged || instructionsChanged || redirectChanged) {
+      if (!dryRun && (settingsChanged || instructionsChanged || redirectChanged)) {
         console.log("");
         console.log("marrow did not commit these project files.");
+      }
+      if (dryRun) {
+        const willCommit = plan.kind === "create" || plan.kind === "adopt" ||
+          (plan.kind === "already-attached" && !hasCurrentState(t.agentsPath));
+        if (willCommit || instructionsChanged) {
+          const condition = willCommit ? "" : " if recording the note version leaves README.md changes to commit";
+          console.log(await hasOrigin(t.vault)
+            ? `vault: would push to origin/${t.branch}${condition}`
+            : "vault: any commit would stay local (no origin configured)");
+        }
       }
     }
     return code;

@@ -460,6 +460,16 @@ and `key` is the stable marrow identity. An existing attachment starts with
 `<project> is already managed by marrow`. Attaching an existing branch starts with
 `attached <project> to marrow`.
 
+**Vault push preview.** With an `origin`, `--dry-run` prints
+`vault: would push to origin/<branch>` when the live run creates or adopts
+`.agents/`, or repairs a missing `current-state.md` in an existing attachment.
+When a parent-instruction update is the only possible vault write, the preview
+names the same destination and says the push depends on whether the README
+has changes to commit after recording the note version. Without `origin`, a
+preview that would or may commit reports that the commit stays local. A preview
+with no anticipated vault commit omits the push line. The preview itself creates
+no commit and pushes nothing.
+
 ### Adopting an existing `.agents/`
 
 **Preconditions** (checked before any project or project-branch mutation; the initial

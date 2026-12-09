@@ -127,6 +127,12 @@ describe("attach", () => {
       const projectDir = await makeProjectRepo(fx, "alpha", "ignored");
       await git(["remote", "remove", "origin"], vaultDir(fx.marrowHome));
 
+      const preview = await captureLogs(() =>
+        attachCommand(projectDir, { dryRun: true }, fx.marrowHome, fx.toolRoot),
+      );
+      expect(preview.code).toBe(0);
+      expect(preview.outLines).toContain("vault: any commit would stay local (no origin configured)");
+
       const { code, outLines } = await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
       expect(code).toBe(0);
       expect(outLines).toContain("attached alpha to marrow");
@@ -181,8 +187,10 @@ describe("attach", () => {
       const agentsPath = path.join(projectDir, ".agents");
       const before = await listFilesRecursive(agentsPath);
 
-      const { code } = await captureLogs(() => attachCommand(projectDir, { dryRun: true }, fx.marrowHome, fx.toolRoot));
+      const { code, outLines } = await captureLogs(() => attachCommand(projectDir, { dryRun: true }, fx.marrowHome, fx.toolRoot));
       expect(code).toBe(0);
+      expect(outLines).toContain("vault: would push to origin/alpha");
+      expect((await git(["branch", "--list"], fx.bareOrigin)).stdout).toBe("");
 
       expect(existsSync(path.join(agentsPath, ".git"))).toBe(false);
       expect(await listFilesRecursive(agentsPath)).toEqual(before);
@@ -673,6 +681,8 @@ describe("attach", () => {
       expect(outLines).toContain(`  location: ${path.join(projectDir, ".agents")}`);
       expect(outLines).toContain("  key:      local/freshproj");
       expect(outLines).toContain("plan: create new .agents");
+      expect(outLines).toContain("vault: would push to origin/local/freshproj");
+      expect((await git(["branch", "--list"], fx.bareOrigin)).stdout).toBe("");
       expect(existsSync(path.join(projectDir, ".agents"))).toBe(false);
       expect(await listProjectWorktrees(vaultDir(fx.marrowHome))).toEqual([]);
     });
@@ -782,6 +792,8 @@ describe("attach", () => {
     expect(first.code).toBe(0);
     const statePath = path.join(projectDir, ".agents", "current-state.md");
     await rm(statePath);
+    const remoteHead = await git(["rev-parse", "refs/heads/steady"], fx.bareOrigin);
+    const localHead = await git(["rev-parse", "HEAD"], path.dirname(statePath));
 
     const { code, outLines } = await captureLogs(() =>
       attachCommand(projectDir, { dryRun: true }, fx.marrowHome, fx.toolRoot),
@@ -789,7 +801,10 @@ describe("attach", () => {
 
     expect(code).toBe(0);
     expect(outLines).toContain("  .agents/current-state.md would be created");
+    expect(outLines).toContain("vault: would push to origin/steady");
     expect(existsSync(statePath)).toBe(false);
+    expect(await git(["rev-parse", "refs/heads/steady"], fx.bareOrigin)).toEqual(remoteHead);
+    expect(await git(["rev-parse", "HEAD"], path.dirname(statePath))).toEqual(localHead);
   });
 
   test("refuses to report false success when the worktree at the target path is missing", async () => {
@@ -810,6 +825,24 @@ describe("attach", () => {
     await git(["worktree", "remove", seededAgents], vaultDir(fx.marrowHome));
     const projectDir = path.join(fx.projectsRoot, "attach");
     await mkdir(projectDir, { recursive: true });
+    const instructionsPath = path.join(projectDir, "AGENTS.md");
+    const remoteHead = await git(["rev-parse", "refs/heads/local/attach"], fx.bareOrigin);
+    const preview = () => captureLogs(() =>
+      attachCommand(projectDir, { id: "local/attach", dryRun: true }, fx.marrowHome, fx.toolRoot),
+    );
+    await Bun.write(instructionsPath, await agentsBlock(fx.toolRoot, "attach"));
+    const currentNote = await preview();
+    expect(currentNote.code).toBe(0);
+    expect(currentNote.outLines.some((line) => line.startsWith("vault:"))).toBe(false);
+    await rm(instructionsPath);
+    const missingNote = await preview();
+    expect(missingNote.code).toBe(0);
+    expect(missingNote.outLines).toContain(
+      "vault: would push to origin/local/attach if recording the note version leaves README.md changes to commit",
+    );
+    expect(existsSync(instructionsPath)).toBe(false);
+    expect(existsSync(path.join(projectDir, ".agents"))).toBe(false);
+    expect(await git(["rev-parse", "refs/heads/local/attach"], fx.bareOrigin)).toEqual(remoteHead);
 
     const { code, outLines } = await captureLogs(() =>
       attachCommand(projectDir, { id: "local/attach" }, fx.marrowHome, fx.toolRoot),

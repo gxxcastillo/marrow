@@ -173,6 +173,7 @@ async function recordAgentsNoteVersion(toolRoot: string, agentsPath: string): Pr
   await writeFile(readmePath, upsertLedgerEntry(readme, "agents-note", await templateVersion(toolRoot, "agents-block.md")));
 }
 
+// Returns whether the instruction note changed, or would change in a dry run.
 export async function ensureAgentsBlock(
   toolRoot: string,
   projectDir: string,
@@ -195,7 +196,7 @@ export async function ensureAgentsBlock(
         console.log(`  ${relativeTarget.padEnd(25)} would update marrow .agents note (${label})`);
       }
       for (const note of reviewNotes(mentionCounts)) console.log(note);
-      return false;
+      return true;
     }
     const block = normalizedBlock(await agentsBlock(toolRoot, project));
     console.log("");
@@ -220,7 +221,7 @@ export async function ensureAgentsBlock(
     console.log("Project instructions:");
     console.log(`  ${relativeTarget.padEnd(25)} would add marrow .agents note`);
     for (const note of reviewNotes(mentionCounts)) console.log(note);
-    return false;
+    return true;
   }
   await mkdir(projectDir, { recursive: true });
   const block = normalizedBlock(await agentsBlock(toolRoot, project));
