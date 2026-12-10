@@ -20,7 +20,7 @@ function isoLocal(): string {
 // worktree can hold uncommitted changes *and* have local commits diverged
 // from origin at the same time, and the steps must cover both or the human
 // following them loses the uncommitted changes.
-function reconciliationMessage(name: string, agentsPath: string, branch: string, dirty: boolean, diverged: boolean): string {
+function reconciliationMessage(name: string, agentsPath: string, branch: string, dirty: boolean, diverged: boolean, rerun: string): string {
   const reason = diverged
     ? `has diverged from origin/${branch} — both sides have commits the other lacks`
     : `has local changes and origin/${branch} has moved`;
@@ -30,7 +30,7 @@ function reconciliationMessage(name: string, agentsPath: string, branch: string,
     diverged ? `  git pull --no-rebase origin ${branch}` : `  git merge --ff-only origin/${branch}`,
     ...(dirty ? ["  git stash pop"] : []),
   ];
-  return `${name} ${reason}; reconcile manually:\n${steps.join("\n")}\nThen re-run: marrow sync ${name}`;
+  return `${name} ${reason}; reconcile manually:\n${steps.join("\n")}\nThen re-run: ${rerun}`;
 }
 
 // The command a warning tells the user to run. The line's directory-name label can be
@@ -110,7 +110,7 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
       if (syncState?.behind) {
         const dirtyBeforePull = await dirtyCount(wt.path);
         if (dirtyBeforePull > 0 || syncState.ahead > 0) {
-          throw new Error(reconciliationMessage(name, wt.path, wt.branch, dirtyBeforePull > 0, syncState.ahead > 0));
+          throw new Error(reconciliationMessage(name, wt.path, wt.branch, dirtyBeforePull > 0, syncState.ahead > 0, rerunCommand(all, wt)));
         }
         const fastForward = await git(["merge", "--ff-only", `origin/${wt.branch}`], wt.path);
         if (fastForward.code !== 0) throw new Error(`fast-forward failed: ${fastForward.stderr}`);

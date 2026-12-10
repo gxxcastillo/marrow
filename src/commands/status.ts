@@ -103,6 +103,7 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   let aheadTotal = 0;
   let behindTotal = 0;
   let staleTotal = 0;
+  let unstampedTotal = 0;
   let oversizedTotal = 0;
   let heavyTotal = 0;
   let ignoredTotal = 0;
@@ -130,7 +131,10 @@ export async function statusCommand(marrowHome: string): Promise<number> {
         signals.push(staleLabel(freshness.commitsPast));
       }
     }
-    if (state && !state.stamp) signals.push("freshness unknown (missing or malformed As of stamp)");
+    if (state && !state.stamp) {
+      unstampedTotal++;
+      signals.push("freshness unknown (missing or malformed As of stamp)");
+    }
     const overages = state ? currentStateOverages(state) : [];
     if (overages.length > 0) {
       oversizedTotal++;
@@ -182,6 +186,7 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   ].filter(Boolean);
   const memory = [
     staleTotal > 0 ? countLabel(staleTotal, "stale project") : "",
+    unstampedTotal > 0 ? `${unstampedTotal} with freshness unknown` : "",
     oversizedTotal > 0 ? countLabel(oversizedTotal, "oversized current-state.md", "oversized current-state.md files") : "",
     heavyTotal > 0 ? `${heavyTotal} with heavy memory` : "",
     ignoredTotal > 0 ? `${ignoredTotal} with large ignored files` : "",

@@ -112,6 +112,14 @@ describe("status", () => {
     expect(outLines[4]).toContain(`large current-state.md (${Buffer.byteLength(state)} bytes)`);
   });
 
+  test("counts an unknown freshness in the summary", async () => {
+    const agentsPath = await addProjectWorktree(fx, "alpha");
+    await Bun.write(path.join(agentsPath, "current-state.md"), "no stamp\n");
+
+    const { outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    expect(outLines[0]).toEndWith(", 1 with freshness unknown");
+  });
+
   test("keeps clean output unchanged for a fresh stamp with no blocked lines", async () => {
     const projectDir = path.join(fx.projectsRoot, "alpha");
     await mkdir(projectDir, { recursive: true });
@@ -657,6 +665,25 @@ describe("status memory size", () => {
     Object.assign(process.env, inherited);
     try {
       expect(await memoryWeight(agentsPath)).toEqual(expected);
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
+  test("honours core.excludesFile passed through the environment", async () => {
+    const before = await memoryWeight(agentsPath);
+    const excludes = path.join(fx.root, "excludes");
+    await Bun.write(excludes, "scratch.bin\n");
+    await write("scratch.bin", 23);
+
+    const inherited = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: excludes };
+    const saved = Object.keys(inherited).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, inherited);
+    try {
+      expect(await memoryWeight(agentsPath)).toEqual({ memory: before!.memory, ignored: 23 });
     } finally {
       for (const [name, value] of saved) {
         if (value === undefined) delete process.env[name];

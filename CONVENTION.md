@@ -88,7 +88,9 @@ off the text itself: a note matching the template exactly is left alone, any rec
 that differs is replaced in place with the current text, and prose with no recognizable note
 at all is treated as missing. A note is recognized by its opener and its link to
 `.agents/README.md`, not by a version tag — it carries none; see `## Version ledger` for
-where its version lives instead.
+where its version lives instead. Limits: a block other than the first `[!NOTE]` also needs
+the managed lead, fenced examples are normally skipped, and one note per file is handled
+(`spec/cli.md` → `attach`).
 
 ## Files
 

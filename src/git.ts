@@ -39,9 +39,11 @@ export async function gitRaw(args: string[], cwd: string, env: Record<string, st
 
 // Inherited from a hook or a shell, these point Git at another repository or change how
 // pathspecs are read: `git rev-parse --local-env-vars`, then the pathspec switches.
+// GIT_CONFIG_COUNT (with its KEY_n/VALUE_n) and GIT_CONFIG_PARAMETERS are on that list but
+// kept: `git add` honours config passed that way, such as core.excludesFile or
+// safe.directory, so read-only queries must too.
 const INHERITED_GIT_VARS = [
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-  "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
   "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
   "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
   "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",

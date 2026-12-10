@@ -169,6 +169,18 @@ describe("sync", () => {
     expect(await dirtyCount(agentsPath)).toBe(1); // untouched: nothing was stashed or merged
   });
 
+  test("tells a refused project to re-run with a target that resolves to it alone", async () => {
+    // Another project's branch is named like this checkout's directory.
+    const agentsPath = await addProjectWorktree(fx, "alpha", "alpha-key");
+    await addProjectWorktree(fx, "beta", "alpha");
+    await advanceOrigin(fx, "alpha-key");
+    await Bun.write(path.join(agentsPath, "local-change.md"), "local\n");
+
+    const { errLines } = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+    const message = errLines.find((l) => l.includes("reconcile manually"));
+    expect(message).toEndWith("Then re-run: marrow sync alpha-key");
+  });
+
   test("names the pull-with-merge step for a diverged worktree", async () => {
     const agentsPath = await addProjectWorktree(fx, "alpha");
     await advanceOrigin(fx, "alpha");

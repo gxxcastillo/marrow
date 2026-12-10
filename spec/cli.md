@@ -194,7 +194,7 @@ the subject. An exact leading `<KEY>: ` is omitted from the displayed subject on
 Ahead/behind compares `HEAD` with the existing local `origin/<branch>` ref, so it may lag
 the actual remote until another command fetches. The summary names project count,
 missing worktrees, projects with uncommitted changes, sync work, stale projects,
-oversized `current-state.md` files, projects with heavy memory, large ignored files, or an
+projects with freshness unknown, oversized `current-state.md` files, projects with heavy memory, large ignored files, or an
 unavailable size, and blocked-on-you items. Zero signal counts are omitted, preserving the prior output when no signals exist.
 
 Staleness compares the first `@<short-sha>` in a `.agents/current-state.md` line beginning
@@ -243,7 +243,8 @@ measured.
 
 The query ignores inherited repository and pathspec variables: the
 `git rev-parse --local-env-vars` set, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`,
-`GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS`.
+`GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS`. `GIT_CONFIG_COUNT` (with its keys and
+values) and `GIT_CONFIG_PARAMETERS` are kept, so config passed that way applies.
 
 A parent that cannot be queried prints `<key>: unknown (parent directory missing)` or
 `<key>: unknown (git status failed: <line of Git's error>)`. The line is Git's first
