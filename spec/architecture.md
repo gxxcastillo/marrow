@@ -120,6 +120,7 @@ marrow/
 │   ├── identity.ts          # stable project identity resolution
 │   ├── layout.ts            # structural .agents/ facts: plan placement, worktree weight
 │   ├── markdown-links.ts    # link destinations in Markdown text, for links
+│   ├── parent-status.ts     # uncommitted parent changes for status
 │   ├── current-state.ts     # current-state.md: stamp, size limits, parent freshness
 │   ├── memory-files.ts      # seeding, persistence block, and blocked-line scan
 │   ├── agents-note.ts       # managed note recognition, replace and prepend, line endings

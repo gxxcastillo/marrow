@@ -222,6 +222,33 @@ prints the project key and that marker's first physical line; a thread item prin
 items count toward the summary's `blocked on you` total. The section is omitted when empty. `status` reads only these convention-guaranteed
 markers, the canonical filename, and the stamp format; it does not interpret prose.
 
+`STATUS` and the summary describe memory. After the table, a `Parent worktrees:` section
+reports uncommitted changes in each project directory, one indented line per project key:
+`<key>: 2 tracked entries, 1 untracked entry`. Zero counts are omitted. A tracked entry is
+a path with staged changes, unstaged changes, or both. A rename is one entry. Untracked
+entries follow Git's normal untracked reporting, so a new directory is one entry. The
+query covers the project directory without its `.agents/`. In a repository rooted above
+the project directory, other files of that repository are not counted. It disables
+optional Git locks, so `status` does not rewrite an index. A parent with no commits is
+measured.
+
+The query ignores inherited repository and pathspec variables: the
+`git rev-parse --local-env-vars` set, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`,
+`GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS`.
+
+A parent that cannot be queried prints `<key>: unknown (parent directory missing)` or
+`<key>: unknown (git status failed: <line of Git's error>)`. The line is Git's first
+`fatal:` or `error:` line, else its first line. A directory that Git cannot open makes the
+parent unknown, even when other entries were listed. The section is omitted when no parent
+has changes or is unknown.
+
+Two kinds of project directory are supported attachments and do not cause the section. One
+is outside any Git work tree, including a directory whose `.git` file points to a bare
+repository. The other is ignored by an enclosing repository and has no entries to count.
+When the section is printed, it names them `<key>: not a Git repository` and
+`<key>: not tracked by Git (ignored by an enclosing repository)`. A project absent from a
+printed section is clean.
+
 The table covers attached worktrees only. When the vault holds project branches with no
 worktree here, a blank line and note follow the table — `2 project branches not attached
 on this machine (normal — each machine can attach a different subset):` with one branch
@@ -235,8 +262,8 @@ vault and an unattached one do not print the same result.
 A registered worktree whose directory no longer exists on disk (deleted outside marrow
 rather than detached through it) still gets a row: `STATUS` prints
 `missing` and `LAST COMMIT` prints `-`. After the table and any unattached-branch note,
-a blank line separates this remediation when no other post-table section supplied one.
-One line names every such project and its remediation. For exactly one, the branch name
+a blank line precedes this remediation. Every post-table section and note has a blank line
+before it. One line names every such project and its remediation. For exactly one, the branch name
 is interpolated into a copy-pasteable command: `1 project missing its worktree directory;
 run marrow detach <branch> to clear the registration`. For more than one, the line names
 branches after a generic command: `2 projects missing their worktree directories; run

@@ -24,9 +24,11 @@ export async function git(args: string[], cwd: string): Promise<SpawnResult> {
 
 // Reads file content from git without trimming it. `run` deliberately normalizes
 // command-oriented output, but callers reconstructing a committed file need its exact
-// leading and trailing bytes.
-export async function gitRaw(args: string[], cwd: string): Promise<SpawnResult> {
-  const proc = Bun.spawn(["git", ...args], { cwd, env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
+// leading and trailing bytes. An `undefined` value in `env` removes an inherited variable.
+export async function gitRaw(args: string[], cwd: string, env: Record<string, string | undefined> = {}): Promise<SpawnResult> {
+  const merged: Record<string, string | undefined> = { ...process.env, ...env };
+  for (const key of Object.keys(env)) if (env[key] === undefined) delete merged[key];
+  const proc = Bun.spawn(["git", ...args], { cwd, env: merged, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -103,7 +105,7 @@ export function commandOnPath(name: string): boolean {
 }
 
 export async function dirtyCount(cwd: string): Promise<number> {
-  const res = await git(["status", "--porcelain"], cwd);
+  const res = await git(["--no-optional-locks", "status", "--porcelain"], cwd);
   if (res.code !== 0) throw new Error(`git status failed: ${res.stderr}`);
   return res.stdout.length === 0 ? 0 : res.stdout.split("\n").length;
 }

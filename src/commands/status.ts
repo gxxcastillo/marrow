@@ -5,6 +5,7 @@ import { WORKTREE_WEIGHT_KB_THRESHOLD, worktreeWeightKb } from "../layout";
 import { currentStateOverages, parentFreshness, readCurrentState } from "../current-state";
 import { blockedOnYouLines } from "../memory-files";
 import { unattachedBranches } from "../vault";
+import { parentChanges, parentStatusLines, type ParentChanges } from "../parent-status";
 import { threadHealth } from "../thread-graph";
 
 const PROGRESS_LINE = "checking project status...";
@@ -109,7 +110,9 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   const rows: string[][] = [];
   const missingBranches: string[] = [];
   const blockers: Array<{ project: string; line: string }> = [];
+  const parents: Array<{ project: string; changes: ParentChanges }> = [];
   for (const wt of worktrees) {
+    parents.push({ project: wt.branch, changes: await parentChanges(path.dirname(wt.path)) });
     if (wt.missing) {
       missingBranches.push(wt.branch);
       rows.push([displayPath(path.dirname(wt.path)), wt.branch, "missing", "-"]);
@@ -179,20 +182,23 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   console.log(`${countLabel(worktrees.length, "project")}: ${changes}, ${sync.join(", ") || "all synced"}${memorySummary}`);
   console.log("");
   printRows(rows);
-  let printedPostTableNote = false;
+  const parentLines = parentStatusLines(parents);
+  if (parentLines.length > 0) {
+    console.log("");
+    console.log("Parent worktrees:");
+    for (const line of parentLines) console.log(line);
+  }
   if (blockers.length > 0) {
     console.log("");
     console.log("Blocked on you:");
     for (const blocker of blockers) console.log(`  ${blocker.project}: ${blocker.line}`);
-    printedPostTableNote = true;
   }
   if (unattachedNote) {
-    if (!printedPostTableNote) console.log("");
+    console.log("");
     printBranchList(unattachedNote, unattached);
-    printedPostTableNote = true;
   }
   if (missingBranches.length > 0) {
-    if (!printedPostTableNote) console.log("");
+    console.log("");
     const subject = missingBranches.length === 1 ? "its worktree directory" : "their worktree directories";
     // Singular case interpolates the real branch name into a copy-pasteable command
     // (mirrors `doctor`'s per-branch line); plural keeps one generic command plus
