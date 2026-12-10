@@ -72,6 +72,16 @@ export async function listProjectWorktrees(vaultPath: string): Promise<ProjectWo
   });
 }
 
+// Vault worktrees with a detached HEAD. They name no branch, so any branch may belong to one.
+export async function detachedWorktrees(vaultPath: string): Promise<string[]> {
+  const res = await git(["worktree", "list", "--porcelain"], vaultPath);
+  if (res.code !== 0) throw new Error(`git worktree list failed: ${res.stderr}`);
+  return res.stdout.split("\n\n").flatMap((block) => {
+    const wtPath = block.match(/^worktree (.+)$/m)?.[1];
+    return wtPath && /^detached$/m.test(block) ? [wtPath] : [];
+  });
+}
+
 // Shared by `status`, `doctor`, and `grep`, each of which needs to skip the
 // filesystem-touching checks for a missing worktree while still reporting it.
 export function splitByMissing(worktrees: ProjectWorktree[]): { present: ProjectWorktree[]; missing: ProjectWorktree[] } {

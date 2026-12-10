@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { main } from "../src/cli";
 import { git, vaultDir } from "../src/git";
@@ -145,6 +145,41 @@ describe("history", () => {
 
     await deleteWorktreeDir(agents);
     expect((await run(["x", "--project", "alpha"], fx.root)).err).toContain("history: worktree directory missing");
+  });
+
+  test("a detached HEAD is reported, with no advice to attach", async () => {
+    // The branch differs from the directory name, as a project id can.
+    const other = await addProjectWorktree(fx, "checkout", "beta");
+    expect((await git(["checkout", "-q", "--detach"], other)).code).toBe(0);
+    for (const command of ["history", "links"]) {
+      for (const project of ["beta", "checkout"]) {
+        const res = await captureLogs(() => main([command, "x", "--project", project], fx.marrowHome, fx.toolRoot, fx.root));
+        const err = res.errLines.join("\n");
+        expect(res.code).toBe(1);
+        expect(err).toStartWith(`${command}: unknown project: ${project}; detached HEAD`);
+        expect(err).toContain(path.join("checkout", ".agents"));
+        expect(err).not.toContain("attach");
+      }
+    }
+  });
+
+  test("a path spelled from the project, the cwd or the root finds the same file", async () => {
+    await commit({ "plans/old.md": "one\n", ".agent-notes": "n\n", "x.agents": "x\n" });
+    await commit({ "plans/old.md": null });
+    const spellings = [".agents/plans/old.md", "./plans/old.md", "./.AGENTS//plans/old.md", path.join(agents, "plans/old.md"), `${agents}/plans/`, "/old.md"];
+    for (const spelled of spellings) {
+      const res = await run([spelled]);
+      expect(res.code).toBe(0);
+      expect(res.out).toStartWith("plans/old.md  (not in the current tip");
+    }
+    expect((await run([".agent"])).out).toContain(".agent-notes  (current)");
+    expect((await run([".agents"])).out).toStartWith("x.agents  (current)");
+    expect((await run([".agents/"])).out).toBe((await run([""])).out);
+    expect((await run([path.join(fx.root, "plans/old.md")])).code).toBe(1);
+
+    await mkdir(path.join(agents, ".agents"));
+    await commit({ ".agents/inner.md": "i\n" });
+    expect((await run([".agents/"])).out).toStartWith(".agents/inner.md");
   });
 
   const lines = async (fragment: string) => {

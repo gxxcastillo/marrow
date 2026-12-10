@@ -1,45 +1,15 @@
 // `marrow links`: what in one project's memory points at a file or directory there, to check
 // before deleting or moving it. Read-only: it lists worktrees and reads files.
 
-import { readlinkSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { display } from "../format";
 import { destinationPaths, markdownLinks } from "../markdown-links";
+import { canonical, dropAgentsPrefix, fold, follow, inside } from "../memory-path";
 import { resolveReadProject } from "../thread-project";
 
 const MARKDOWN = /\.(?:md|markdown|mdx)$/i;
-// Case and Unicode form are ignored: a case-insensitive filesystem follows such links.
-const fold = (text: string): string => text.normalize("NFC").toLowerCase();
-
-// Resolves every symlink in a path, including dangling ones. The path need not exist.
-function follow(file: string, hops = 0): string {
-  try {
-    return realpathSync(file);
-  } catch {
-    const parent = path.dirname(file);
-    if (parent === file) return file;
-    const here = path.join(follow(parent, hops), path.basename(file));
-    try {
-      return hops < 20 ? follow(path.resolve(path.dirname(here), readlinkSync(here)), hops + 1) : here;
-    } catch {
-      return here; // not a symlink
-    }
-  }
-}
-
-// Resolves symlinks in the directories of a path, but not in its last part.
-const canonical = (file: string): string => path.join(follow(path.dirname(file)), path.basename(file));
-
-// The path relative to `root` with `/` separators, or undefined when it is not strictly inside.
-// The `root` prefix is compared ignoring case.
-function inside(root: string, file: string): string | undefined {
-  const prefix = root.split(path.sep);
-  const parts = file.split(path.sep);
-  if (parts.length <= prefix.length || prefix.some((part, i) => fold(part) !== fold(parts[i]))) return undefined;
-  return parts.slice(prefix.length).join("/") || undefined;
-}
-
 const exists = async (file: string) => lstat(file).catch((error) => {
   if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
   throw error;
@@ -83,8 +53,8 @@ async function run(targetArg: string, projectArg: string | undefined, marrowHome
   }
 
   const root = realpathSync(project.agentsPath);
-  // `.agents/x` means `x`, so a path completed from the project directory works.
-  const spelled = (await exists(path.join(root, ".agents"))) ? targetArg : targetArg.replace(/^(?:\.\/)*\.agents(?:\/+|$)/i, "");
+  // Unless the memory itself holds a `.agents` entry.
+  const spelled = (await exists(path.join(root, ".agents"))) ? targetArg : dropAgentsPrefix(targetArg);
   const target = targetArg === "" ? undefined : inside(root, canonical(path.resolve(root, spelled)));
   if (target === undefined) {
     console.error(`links: ${JSON.stringify(targetArg)} is not a file or directory inside ${root} (paths are relative to it)`);

@@ -112,6 +112,7 @@ const COMMANDS: Record<string, Command> = {
     minArgs: 1, maxArgs: 1,
     help:
       "Matches the fragment against every path ever committed on the project's branch, ignoring case.\n" +
+      "A leading ./ or .agents/, or an absolute path inside .agents/, is read as relative to .agents/.\n" +
       "An empty fragment ('') lists every path. Each version line ends with a command that prints that version.\n" +
       "Searches paths, not contents. Uncommitted changes are not history. Writes nothing.",
     run: ({ values, positionals }, ctx) =>

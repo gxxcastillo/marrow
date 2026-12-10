@@ -3,7 +3,7 @@
 
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "./git";
+import { detachedWorktrees, listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "./git";
 import { unattachedBranches } from "./vault";
 
 export interface ThreadProject {
@@ -52,12 +52,16 @@ export async function resolveThreadProject(marrowHome: string, projectArg: strin
 }
 
 // The same selection for the read-only lookups, naming a branch that is not attached here as such.
+// A detached worktree may be the one meant, so then the error reports it and advises no attach.
 export async function resolveReadProject(marrowHome: string, projectArg: string | undefined, cwd: string, command: string): Promise<ThreadProject | string> {
   const project = await resolveThreadProject(marrowHome, projectArg, cwd, command);
   if (typeof project !== "string" || projectArg === undefined) return project;
   const vault = vaultDir(marrowHome);
-  const unattached = await unattachedBranches(vault, await listProjectWorktrees(vault));
-  return unattached.includes(projectArg)
+  const all = await listProjectWorktrees(vault);
+  if (matchWorktrees(all, projectArg).length > 0) return project;
+  const detached = await detachedWorktrees(vault);
+  if (detached.length > 0) return `${project}; detached HEAD (no branch checked out) at: ${detached.join(", ")}`;
+  return (await unattachedBranches(vault, all)).includes(projectArg)
     ? `${command}: ${projectArg} is a vault branch not attached on this machine (attach with \`marrow attach <project-path>\`)`
     : project;
 }

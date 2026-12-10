@@ -41,6 +41,7 @@ table.
 | [`doctor`](#doctor)         | verify marrow's setup and safety                                                          | vault remote refs (`fetch --prune` only)    |
 | [`grep`](#grep)             | search across all project worktrees                                                       | no                                          |
 | [`history`](#history)       | find deleted files and earlier versions in one project's memory, by path                  | no                                          |
+| [`links`](#links)           | find links to a file or directory in one project's memory                                 | no                                          |
 | [`thread`](#thread)         | create, inspect, and update tracked work records in a project's `threads/`                | one thread file per mutation; ignore rule   |
 | [`convention`](#convention) | print `CONVENTION.md`                                                                     | no                                          |
 | [`update`](#update)         | update the managed install from its tracked `main` branch                                 | managed install                             |
@@ -777,10 +778,15 @@ current worktree contents. `history` searches past and present paths, not conten
 
 **Project selection** is the same as [`thread`](#thread): `--project`, else the worktree
 containing the current directory. Naming a vault branch that is not attached on this
-machine exits `1` and says to attach it. A missing worktree directory is an error.
+machine exits `1` and says to attach it. A worktree with a detached `HEAD` names no branch.
+While one exists, a project that does not resolve is reported with the detached paths, and no
+attach is advised. A missing worktree directory is an error.
 
 **Matching.** `<path-fragment>` is a case-insensitive substring of the path relative to
-`.agents/`, not a glob. An empty fragment lists every path. Earlier names of a matching
+`.agents/`, not a glob. A leading `./` is dropped. So is a leading `.agents/`, in any case,
+unless the history has a `.agents/` directory inside the memory. An absolute path inside
+`.agents/` is made relative to it. Any other fragment, such as `.agent` or `.env`, is matched
+as typed. An empty fragment lists every path. Earlier names of a matching
 path are listed too. They are linked by the renames in any diff, including a merge's diff
 against each parent, so a listed name can be only loosely related. Renames are git's
 similarity detection: a file renamed and heavily rewritten in one commit shows as a removal

@@ -1,15 +1,30 @@
 // `marrow history`: path lookup over one project branch's commits. Read-only: it runs
 // worktree/ref listing, `git log` and `git ls-tree` against the vault, nothing that writes.
 
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { display } from "../format";
 import { gitRaw, vaultDir } from "../git";
 import { crossesMerge, readHistory, versions, type History } from "../history-log";
+import { canonical, dropAgentsPrefix, fold, inside } from "../memory-path";
 import { resolveReadProject } from "../thread-project";
+
+// A fragment written as a path to the memory becomes memory-relative. Any other stays as typed.
+function relative(fragment: string, agentsPath: string, { paths }: History): string {
+  if (path.isAbsolute(fragment)) {
+    const root = realpathSync(agentsPath);
+    const file = path.resolve(fragment);
+    const found = inside(agentsPath, file) ?? inside(root, file) ?? inside(root, canonical(file));
+    return found === undefined ? fragment : found + (fragment.endsWith("/") ? "/" : "");
+  }
+  const bare = fragment.replace(/^(?:\.\/+)+/, "");
+  // Without a slash, `.agents` is an ordinary fragment. So is the prefix when history has such a directory.
+  const nested = [...paths.keys()].some((name) => fold(name).startsWith(".agents/"));
+  return !nested && /^\.agents\//i.test(bare) ? dropAgentsPrefix(bare) : bare;
+}
 
 // Paths containing the fragment, plus every earlier name of those paths.
 function matching({ paths, pairs }: History, fragment: string): string[] {
-  const fold = (text: string) => text.normalize("NFC").toLowerCase();
   const needle = fold(fragment);
   const found = new Set([...paths.keys()].filter((name) => fold(name).includes(needle)));
   // A Set iterates entries added during the loop, so this follows whole rename chains.
@@ -63,7 +78,7 @@ async function run(fragment: string, projectArg: string | undefined, marrowHome:
     return 1;
   }
   const history = await readHistory(vault, ref);
-  const found = matching(history, fragment);
+  const found = matching(history, relative(fragment, project.agentsPath, history));
   if (found.length === 0) {
     console.error(`history: no path matching ${JSON.stringify(fragment)} in the history of ${project.key}`);
     return 1;
