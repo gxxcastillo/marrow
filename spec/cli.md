@@ -438,7 +438,8 @@ maximal run of consecutive `>`-prefixed lines starting at that opener. The forma
 opener `> [!NOTE] > **Agent working memory:** …` (or v1's `**Agent memory:**`), where the
 first two lines were joined, also starts a block. The link alone qualifies only the first
 `[!NOTE]` block in a file. A later block qualifies only if it also carries one of those two
-leads at the start of its first content line, folded or not, so a user's own note that links
+leads at the start of its first content line (folded or not, with at most one empty `>` line
+above it), so a user's own note that links
 the README is not overwritten. A block with both lead and link is preferred over a link-only
 first block. At most one note per file is read and written: the first with both, else a
 linked first block. Blocks inside a ``` or ~~~ code fence are skipped, so "first" means first outside a fence; a

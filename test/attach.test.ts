@@ -619,7 +619,7 @@ describe("attach", () => {
     test("repairs a formatter-folded note in place instead of prepending a second one", async () => {
       const projectDir = await makeProjectRepo(fx, "folded-note-block", "ignored");
       const block = (await agentsBlock(fx.toolRoot, "project")).trim();
-      const folded = block.replace("[!NOTE]\n> ", "[!NOTE] > ");
+      const folded = block.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
       expect(folded).not.toBe(block);
       await Bun.write(path.join(projectDir, "AGENTS.md"), `# Guidance\n\n${folded}\n\nMore guidance.\n`);
 

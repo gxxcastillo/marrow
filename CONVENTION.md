@@ -78,10 +78,13 @@ updates the template and tests in the same commit.
 
 ```markdown
 > [!NOTE]
+>
 > **Agent working memory:** Read [`.agents/README.md`](.agents/README.md) before
 > non-trivial work — coding or not — and keep it current as you go. It holds private
 > working state; it does not replace the project's designated shared sources of truth.
 ```
+
+The empty `>` line keeps Prettier 2 from joining the first lines.
 
 This text is strict-verbatim; project-specific policy lives outside this block. `attach` keys
 off the text itself: a note matching the template exactly is left alone, any recognized note

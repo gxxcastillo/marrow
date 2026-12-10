@@ -3,10 +3,11 @@
 // across every consecutive `>`-prefixed line starting at the opener, so an old note's
 // trailing `> <p align="right">v3</p>` line is captured and replaced, not left as debris.
 // The opener may also be the formatter-folded form, where the managed lead was joined
-// onto the `[!NOTE]` line. No other text on that line is accepted.
-const NOTE_BLOCKQUOTE_RE = /^> \[![Nn][Oo][Tt][Ee]\](?: > \*\*Agent (?:working )?memory:\*\*.*)?(?:\r?\n>.*)*/gm;
-// The lead where the template puts it: v2+ "Agent working memory", v1 "Agent memory".
-const MANAGED_LEAD_RE = /^> \[![Nn][Oo][Tt][Ee]\](?:\r?\n> | > )\*\*Agent (?:working )?memory:\*\*/;
+// onto the `[!NOTE]` line. No other text on that line is accepted, apart from trailing blanks.
+const NOTE_BLOCKQUOTE_RE = /^> \[![Nn][Oo][Tt][Ee]\](?: > \*\*Agent (?:working )?memory:\*\*.*|[ \t]*)(?:\r?\n>.*)*/gm;
+// The lead where a template puts it, with or without the empty `>` line above it:
+// v2+ "Agent working memory", v1 "Agent memory".
+const MANAGED_LEAD_RE = /^> \[![Nn][Oo][Tt][Ee]\](?:[ \t]*(?:\r?\n>[ \t]*)?\r?\n> | > )\*\*Agent (?:working )?memory:\*\*/;
 const AGENTS_NOTE_LINK = "[`.agents/README.md`](.agents/README.md)";
 
 export type NoteSpan = { index: number; length: number };

@@ -162,7 +162,7 @@ describe("refresh", () => {
       await captureLogs(() => attachCommand(alpha, {}, fx.marrowHome, fx.toolRoot));
       const agentsMdPath = path.join(alpha, "AGENTS.md");
       const block = (await agentsBlock(fx.toolRoot, "alpha")).trim().replaceAll("\n", eol);
-      const folded = block.replace(`[!NOTE]${eol}> `, "[!NOTE] > ");
+      const folded = block.replace(`[!NOTE]${eol}>${eol}> `, "[!NOTE] > ");
       expect(folded).toStartWith("> [!NOTE] > **Agent working memory:** Read ");
       // An unrelated admonition and two lookalikes: no managed lead, and no README link.
       const head = [
@@ -234,9 +234,24 @@ describe("refresh", () => {
     expect(await readFile(agentsMdPath, "utf8")).toBe(`${head}${block}\n`);
   });
 
+  test.each([
+    ["no empty line", "[!NOTE]\n> "],
+    ["two trailing spaces", "[!NOTE]  \n> "],
+  ])("updates a note with %s in place, below another admonition", async (_label, opener) => {
+    const { agentsMdPath, block, run, status } = await attachAlpha();
+    const head = "> [!NOTE]\n> Run the tests.\n\n";
+    const older = block.replace("[!NOTE]\n>\n> ", opener);
+    expect(older).not.toBe(block);
+    await writeFile(agentsMdPath, `${head}${older}\n`);
+
+    expect((await status()).kind).toBe("stale");
+    await run();
+    expect(await readFile(agentsMdPath, "utf8")).toBe(`${head}${block}\n`);
+  });
+
   test("counts a duplicate folded note under review, whichever note comes first", async () => {
     const { agentsMdPath, block, run } = await attachAlpha();
-    const folded = block.replace("[!NOTE]\n> ", "[!NOTE] > ");
+    const folded = block.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
     const warning = (name: string) => new RegExp(`${name} +1 existing \\.agents reference found`);
 
     await writeFile(agentsMdPath, `${folded}\n\n${block}\n`);

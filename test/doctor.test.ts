@@ -180,7 +180,7 @@ describe("doctor", () => {
     await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
     const agentsMdPath = path.join(projectDir, "AGENTS.md");
     const original = await readFile(agentsMdPath, "utf8");
-    const folded = original.replace("[!NOTE]\n> ", "[!NOTE] > ");
+    const folded = original.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
     expect(folded).not.toBe(original);
     await writeFile(agentsMdPath, `> [!NOTE]\n> Unrelated.\n\n${folded}`);
 
