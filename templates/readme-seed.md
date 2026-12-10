@@ -19,6 +19,7 @@ Other files are optional. Common choices are:
 
 - `agent-notes.md` — private agent-facing working guidance for this repo.
 - `deferred-items.md` — accepted limitations and deferred work, each with the reason.
+- `threads/` — tracked work in projects that use marrow threads.
 - `plans/` — one focused plan file per substantial line of work, holding status/next/
   discovered only; decisions and work breakdown live in the project's designated shared
   source.

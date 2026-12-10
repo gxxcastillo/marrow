@@ -3,6 +3,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { shorten } from "./format";
 import { git, lastCommit } from "./git";
+import { hasThreadFiles } from "./thread-graph";
 import { readLedgerEntry, stripLedger, upsertLedgerEntry } from "./version-ledger";
 
 export const CURRENT_STATE_LINE_THRESHOLD = 300;
@@ -150,9 +151,15 @@ export function withoutPersistenceSection(existing: string): string | null {
   return after;
 }
 
+async function renderPersistenceBlock(toolRoot: string, agentsPath: string, project: string, branch: string): Promise<string> {
+  const block = await renderTemplate(toolRoot, "persistence-block.md", { project, branch });
+  if (!(await hasThreadFiles(agentsPath))) return block;
+  return `${block.trimEnd()}\n- Find the next ready thread with \`marrow thread list --ready\`.\n`;
+}
+
 export async function writeReadme(toolRoot: string, agentsPath: string, project: string, branch: string): Promise<void> {
   const substitutions = { project, branch };
-  const rawBlock = await renderTemplate(toolRoot, "persistence-block.md", substitutions);
+  const rawBlock = await renderPersistenceBlock(toolRoot, agentsPath, project, branch);
   const readmePath = path.join(agentsPath, "README.md");
   const blockVersion = await templateVersion(toolRoot, "persistence-block.md");
 
@@ -203,7 +210,7 @@ export async function persistenceBlockStatus(
   if (!existsSync(readmePath)) return { kind: "missing" };
 
   const existing = await readFile(readmePath, "utf8");
-  const currentBlock = normalized(await renderTemplate(toolRoot, "persistence-block.md", { project, branch }));
+  const currentBlock = normalized(await renderPersistenceBlock(toolRoot, agentsPath, project, branch));
   const match = persistenceSection(existing);
   if (!match) return { kind: "missing" };
   // Exact match against the extracted section, not a substring search over the whole

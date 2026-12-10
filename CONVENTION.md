@@ -489,7 +489,7 @@ present in the file:
 ```markdown
 ---
 marrow-versions:
-  persistence-block: 6
+  persistence-block: 8
   agents-note: 4
 ---
 ```
@@ -508,9 +508,10 @@ project's retained files should carry no marrow bookkeeping at all.
 
 ## Persistence block
 
-Every `.agents/README.md` ends with this block, substituting the project name. marrow
-recognizes it by its heading and the identifying sentence beneath it, so it needs no
-surrounding markers of its own:
+Every `.agents/README.md` includes this block, substituting the project name. When
+`threads/` contains a file named for a thread record, the block ends its list with
+“Find the next ready thread with `marrow thread list --ready`.” marrow recognizes the
+block by its heading and the identifying sentence beneath it.
 
 ```markdown
 ## Marrow

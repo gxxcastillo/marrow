@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { attachCommand } from "../src/commands/attach";
 import { refreshCommand } from "../src/commands/refresh";
@@ -8,6 +8,7 @@ import { git, vaultDir } from "../src/git";
 import { agentsBlockStatus } from "../src/project";
 import { deleteWorktreeDir, makeFixture, makeProjectRepo, setTestIdentity, type Fixture } from "./fixtures";
 import { captureLogs } from "./helpers";
+import { seedThread } from "./thread-seed";
 
 async function noteStatus(toolRoot: string, projectDir: string, project: string) {
   return (await agentsBlockStatus(toolRoot, projectDir, path.join(projectDir, ".agents"), project)).kind;
@@ -259,6 +260,35 @@ describe("refresh", () => {
     expect(refreshed.match(/^## Marrow$/gm)).toHaveLength(1);
     expect(refreshed).not.toContain("full git history");
     expect(refreshed).toContain("It has its own complete git history");
+  });
+
+  test("refreshes the README hint when a project starts or stops using threads", async () => {
+    const project = await makeProjectRepo(fx, "alpha", "ignored");
+    const agents = path.join(project, ".agents");
+    const readme = path.join(agents, "README.md");
+    const hint = "- Find the next ready thread with `marrow thread list --ready`.";
+    expect((await captureLogs(() => attachCommand(project, {}, fx.marrowHome, fx.toolRoot))).code).toBe(0);
+    const original = await readFile(readme, "utf8");
+    const refresh = (dryRun = false) =>
+      captureLogs(() => refreshCommand(["alpha"], { dryRun }, fx.marrowHome, fx.toolRoot));
+
+    await mkdir(path.join(agents, "threads"));
+    expect((await refresh()).outLines).toContain("refresh: 0 project(s) updated, 1 unchanged");
+    expect(original).not.toContain(hint);
+
+    const thread = await seedThread(agents, "kt237-first-task");
+    expect((await refresh(true)).outLines.join("\n")).toContain("would update working memory block");
+    expect(await readFile(readme, "utf8")).toBe(original);
+
+    expect((await refresh()).code).toBe(0);
+    const updated = await readFile(readme, "utf8");
+    expect(updated).toContain(hint);
+    expect(updated.replace(`${hint}\n`, "")).toBe(original);
+    expect((await refresh()).outLines).toContain("refresh: 0 project(s) updated, 1 unchanged");
+
+    await rm(thread);
+    expect((await refresh()).code).toBe(0);
+    expect(await readFile(readme, "utf8")).toBe(original);
   });
 
   test("errors on a deleted project directory named explicitly", async () => {

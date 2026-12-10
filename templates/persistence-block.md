@@ -1,4 +1,4 @@
-<!-- marrow:template-version 7 -->
+<!-- marrow:template-version 8 -->
 ## Marrow
 
 This directory is a git worktree of the private marrow vault (branch: `{{branch}}`).

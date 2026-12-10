@@ -563,6 +563,10 @@ touches `.agents/current-state.md` (creation or staleness — that stays `sync`'
 `attach`, a `refresh` that updates the note or the persistence block leaves the resulting
 `.agents/README.md` ledger edit uncommitted, for a later `marrow sync` to pick up.
 
+The managed README block includes `marrow thread list --ready` when `threads/`
+contains a Markdown file named for a thread record. An empty directory does not
+add the hint. The status check and writer use the same rendered block.
+
 **Targets.** Resolved exactly like [`sync`](#sync): the named local project directory
 basenames (or exact branch names), or every attached project worktree if none are named.
 Every target this command can name is by definition already attached — there is no

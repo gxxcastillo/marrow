@@ -17,6 +17,18 @@ export type Records = Map<string, Loaded>;
 export const THREADS_DIR = "threads";
 export const TEMP_PREFIX = ".tmp-";
 
+export async function hasThreadFiles(agentsPath: string): Promise<boolean> {
+  try {
+    const entries = await readdir(path.join(agentsPath, THREADS_DIR), { withFileTypes: true });
+    return entries.some((entry) => (entry.isFile() || entry.isSymbolicLink()) &&
+      entry.name.endsWith(".md") && ID_RE.test(entry.name.slice(0, -3)));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw err;
+  }
+}
+
 export function sha256Hex(bytes: Uint8Array | string): string {
   return new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 }
