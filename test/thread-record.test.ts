@@ -22,6 +22,15 @@ describe("thread record", () => {
     if (r.ok) expect(serializeThread(r.record, r.body, r.framing)).toBe(text);
   });
 
+  test("U+2028 and U+2029 around backticks in a string do not close the metadata block", () => {
+    for (const sep of ["\u2028", "\u2029"]) {
+      const title = `a${sep}\`\`\`${sep}b`;
+      const r = parse({ ...BASE, title, note: title });
+      if (!r.ok) throw new Error(r.error);
+      expect([r.record.title, r.record.extra.note, r.body]).toEqual([title, title, "Body.\n"]);
+    }
+  });
+
   test("applies defaults for omitted optional keys", () => {
     const { schema, id, title, created_at } = BASE;
     const r = parse({ schema, id, title, created_at });

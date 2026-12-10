@@ -768,7 +768,7 @@ also results if `rg` isn't on `PATH`; `2` also results from `marrow`'s own dispa
 ## `thread`
 
 ```
-marrow thread create <title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--project <project>]
+marrow thread create <title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--body <text>|-] [--project <project>]
 marrow thread show <ref> [--json] [--project <project>]
 marrow thread list [--ready] [--state <state>] [--blocked-on-user] [--parent <ref>] [--all] [--json] [--project <project>]
 marrow thread set <ref> [field options] [--expect <sha256>] [--project <project>]
@@ -808,7 +808,7 @@ ambiguous. Reads take no lock.
 **`create`** writes a new record with `status: open`, the given `--priority`
 (default `2`), and `created_at` set to the current local time with its UTC offset. `<title>` is one line of at
 most 200 characters. `--parent` and `--blocked-by` set the matching fields;
-`--blocked-by` repeats. The body is a single `Context` heading. It prints
+`--blocked-by` repeats. The body is a single `Context` heading, plus the `--body` text when given. It prints
 `created <project>#<id>` to stdout. The id is built as `../CONVENTION.md` → Threads
 describes. `--slug <words>` sets the id's phrase instead of taking it from the title; a
 value that is not one to four lowercase words joined by hyphens, at most 32 characters, is
@@ -816,6 +816,17 @@ a usage error (`2`), as is a title with no usable words when `--slug` is absent.
 self reference, or an existing full id is refused. A prefix no thread has used for the day is
 chosen first; once all 100 are used, prefixes are reused. `create` exits `1` only when every id
 for the day with that phrase already exists.
+
+`--body <text>` puts the text under the `Context` heading, after one blank line. It is part of the
+one file `create` publishes. `--body -` reads the text from stdin to end of input; `create` never
+reads stdin otherwise. A value that starts with a dash, such as a Markdown list, is written
+`--body=<text>`; `--body "- item"` is a usage error. Carriage returns directly before a line feed
+are dropped, so CRLF becomes LF. Leading lines holding only spaces and tabs are dropped. All
+trailing whitespace is removed, and the body ends with one newline. Other text is stored as written.
+There is no size limit. A body that is empty or only whitespace is a usage error (`2`), as is stdin
+that is not valid UTF-8. A stdin that cannot be read, such as a directory, exits `1` with one line.
+None of these writes a record. An argument is decoded by the runtime before marrow sees it and is
+not checked. stdin is read before the writer lock is taken.
 
 **`show`** prints the record's metadata, its body, the ancestor chain from the root,
 its children with their statuses, each blocker with its status, and a version: the
@@ -893,8 +904,8 @@ write of that record saves the current id.
 differs. Without it, the command still refuses if the file changed between its own read
 and its write. Exit `3` means the record changed under the caller: run `show` again,
 review the latest record, and retry only if the decision still holds. A body edit
-changes the version. There is no stdin or bulk update interface; edit bodies in an
-editor.
+changes the version. Only `create` accepts body text. There is no bulk update interface and no way
+to replace a body; edit an existing body in an editor.
 
 **Write protocol.** All mutations follow this sequence:
 

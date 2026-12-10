@@ -10,7 +10,7 @@ import { renameThread, tidyThreads } from "../thread-rename";
 import { createThread, updateThread, type WriteResult } from "../thread-store";
 import { listJson, listLine, showJson, showText } from "../thread-view";
 import {
-  checkExpect, finish, incomplete, many, noteRenamed, one, open, openProject, printNotices, priorityOf, storeEnv, str,
+  checkExpect, finish, incomplete, many, noteRenamed, one, open, openProject, printNotices, priorityOf, readBody, storeEnv, str,
 } from "./thread-support";
 
 const PROJECT: OptionDef = { type: "string", desc: "project name (default: the project containing the current directory)" };
@@ -39,9 +39,12 @@ async function create({ values: v, positionals }: Parsed, ctx: Context): Promise
   const slugError = slug === undefined ? null : checkSlug(slug);
   if (slugError) return usageError("create", slugError);
   if (slug === undefined && titleWords(positionals[0]).length === 0) return usageError("create", "the title has no usable words for an id; pass --slug");
+  // Read before the project is opened, so no writer lock is held while stdin is open.
+  const input = str(v, "body") === undefined ? undefined : await readBody(str(v, "body")!);
+  if (input && "error" in input) return input.usage ? usageError("create", input.error) : (console.error(input.error), 1);
   const p = await openProject(v, ctx);
   if (typeof p === "number") return p;
-  const result = await createThread(storeEnv(p), { title: positionals[0], slug, priority, parent: str(v, "parent"), blockedBy: many(v, "blocked-by") });
+  const result = await createThread(storeEnv(p), { title: positionals[0], slug, priority, parent: str(v, "parent"), blockedBy: many(v, "blocked-by"), body: input?.body });
   return finish(result, result.ok ? `created ${p.key}#${result.id}` : "");
 }
 
@@ -156,14 +159,15 @@ export const group: Group = {
   help: "Records live in the project's threads/ directory. Format and rules: marrow convention. `marrow thread <verb> --help` prints a verb's options.",
   subcommands: {
     create: {
-      args: "<title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--project <project>]",
+      args: "<title> [--slug <words>] [--parent <ref>] [--priority <0-4>] [--blocked-by <ref>]... [--body <text>|-] [--project <project>]",
       summary: "create a thread",
       minArgs: 1, maxArgs: 1,
+      help: "--body goes under the record's Context heading. `--body -` reads it from stdin.\nWrite a value that starts with a dash, such as a list, as --body=<text>.",
       options: {
         slug: opt("words for the id after its prefix (default: the first words of the title)"),
         parent: opt("parent thread"), priority: opt("0 (first) to 4; default 2"),
         "blocked-by": opt("thread that blocks this one (repeatable)", { multiple: true }),
-        project: PROJECT,
+        body: opt("text for the Context section; - reads stdin"), project: PROJECT,
       },
       run: create,
     },

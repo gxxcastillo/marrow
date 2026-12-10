@@ -16,14 +16,15 @@ function build(obj: Record<string, unknown>, body: string): OpResult {
   return result.ok ? { ok: true, record: result.record, body } : refuse(result.error);
 }
 
-export interface CreateInput { title: string; slug?: string; priority?: number; parent?: string; blockedBy?: string[] }
+// `body` is the text for under the `Context` heading, with no blank lines at either end.
+export interface CreateInput { title: string; slug?: string; priority?: number; parent?: string; blockedBy?: string[]; body?: string }
 
 export function applyCreate(id: string, input: CreateInput): OpResult {
   return build({
     schema: 1, id, title: input.title, status: "open", priority: input.priority ?? 2,
     parent: input.parent ?? null, blocked_by: input.blockedBy ?? [], user_blocker: null,
     resolution: null, verification: null, created_at: localTimestamp(),
-  }, "## Context\n");
+  }, input.body === undefined ? "## Context\n" : `## Context\n\n${input.body}\n`);
 }
 
 export interface SetChange {

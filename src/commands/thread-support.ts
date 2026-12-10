@@ -65,3 +65,27 @@ export function finish(result: WriteResult, success: string): number {
 
 export const priorityOf = (s: string | undefined): number | undefined | null => (s === undefined ? undefined : /^[0-4]$/.test(s) ? Number(s) : null);
 export const checkExpect = (s: string | undefined): boolean => s === undefined || /^[0-9a-f]{64}$/.test(s);
+
+// `create --body`: the value is the text, and `-` reads stdin to its end. Nothing else reads stdin.
+// CRs before a LF are dropped, as are leading blank lines and all trailing whitespace. A record
+// must be UTF-8, so other input is refused here; the runtime has already decoded an argument.
+// `usage` marks a refused body, as opposed to a stdin that could not be read.
+export async function readBody(value: string): Promise<{ body: string } | { error: string; usage: boolean }> {
+  let text = value;
+  if (value === "-") {
+    let bytes: Uint8Array;
+    try {
+      bytes = await Bun.stdin.bytes();
+    } catch (err) {
+      return { error: `thread: cannot read the body from stdin: ${err instanceof Error ? err.message : String(err)}`, usage: false };
+    }
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (err) {
+      if (!(err instanceof TypeError)) throw err;
+      return { error: "the body on stdin is not valid UTF-8", usage: true };
+    }
+  }
+  const body = text.replace(/\r+\n/g, "\n").replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+  return body === "" ? { error: "the body is empty; omit --body for an empty Context section", usage: true } : { body };
+}

@@ -167,7 +167,9 @@ export type ParseResult = { ok: true; record: ThreadRecord; body: string; framin
 export function parseThread(fileId: string, text: string): ParseResult {
   if (!text.startsWith("```json\n")) return { ok: false, error: "metadata block must start at byte 0 with a ```json fence" };
   const rest = text.slice("```json\n".length);
-  const close = /^```$/m.exec(rest);
+  // Only \n and \r start the closing fence's line. The `m` flag's `^` would also match after U+2028
+  // and U+2029, which JSON leaves unescaped inside strings.
+  const close = /(?<![^\n\r])```$/m.exec(rest);
   if (!close) return { ok: false, error: "metadata block has no closing ``` fence" };
   const json = parseStrictJson(rest.slice(0, close.index));
   if (!json.ok) return json;
