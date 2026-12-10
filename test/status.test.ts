@@ -422,7 +422,8 @@ describe("status parent worktrees", () => {
 
     const lines = await parentSection();
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toStartWith("  alpha: unknown (git status failed: fatal: not a git repository");
+    // Git's wording for a dangling gitfile differs between releases.
+    expect(lines[0]).toStartWith("  alpha: unknown (git status failed: fatal: ");
     expect(lines[1]).toBe("  beta: unknown (parent directory missing)");
   });
 
