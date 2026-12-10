@@ -37,6 +37,23 @@ export async function gitRaw(args: string[], cwd: string, env: Record<string, st
   return { code, stdout, stderr: stderr.trim() };
 }
 
+// Inherited from a hook or a shell, these point Git at another repository or change how
+// pathspecs are read: `git rev-parse --local-env-vars`, then the pathspec switches.
+const INHERITED_GIT_VARS = [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+  "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+  "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+];
+
+// `gitRaw` against the repository that holds `cwd`, with untranslated messages for callers
+// that match them.
+export function gitIsolated(args: string[], cwd: string): Promise<SpawnResult> {
+  const removed = Object.fromEntries(INHERITED_GIT_VARS.map((name) => [name, undefined]));
+  return gitRaw(args, cwd, { ...removed, LC_ALL: "C" });
+}
+
 // <MARROW_HOME>/vault.git is the bare repo every git-invoking command
 // actually targets; MARROW_HOME itself is just its parent (also holding
 // backups/ as a plain sibling directory).

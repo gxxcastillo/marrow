@@ -182,7 +182,8 @@ identity. `STATUS` combines local changes and sync state. Examples are `clean, s
 when present: `stale (parent 2 commits past stamp)`, `stale (parent distance from stamp
 unmeasurable)`, `freshness unknown (missing or malformed As of stamp)`,
 `large current-state.md (418 lines)`, `large current-state.md (40960 bytes)`,
-`large current-state.md (418 lines, 40960 bytes)`, `heavy worktree (5.6M)`,
+`large current-state.md (418 lines, 40960 bytes)`, `heavy memory (5.6M)`,
+`large ignored files (20.1M)`, `size unavailable`,
 `2 invalid thread records`, or `1 thread record naming a renamed thread by its old phrase`
 (see [`thread`](#thread)).
 
@@ -193,8 +194,8 @@ the subject. An exact leading `<KEY>: ` is omitted from the displayed subject on
 Ahead/behind compares `HEAD` with the existing local `origin/<branch>` ref, so it may lag
 the actual remote until another command fetches. The summary names project count,
 missing worktrees, projects with uncommitted changes, sync work, stale projects,
-oversized `current-state.md` files, heavy worktrees, and blocked-on-you items. Zero
-signal counts are omitted, preserving the prior output when no signals exist.
+oversized `current-state.md` files, projects with heavy memory, large ignored files, or an
+unavailable size, and blocked-on-you items. Zero signal counts are omitted, preserving the prior output when no signals exist.
 
 Staleness compares the first `@<short-sha>` in a `.agents/current-state.md` line beginning
 `As of YYYY-MM-DD (@<short-sha> + <parent commit subject>)` with the parent repo's
@@ -207,14 +208,22 @@ stamp with no parent Git history stays neutral. [`doctor`](#doctor) checks for a
 missing file and gives the required stamp format.
 
 A `current-state.md` over 300 physical lines or 32 KiB (32,768 bytes) reports as
-large, with the measurements that exceeded their limits. A worktree whose total
-content exceeds 5MB reports as heavy. Both signals are informational.
-Weight is the recursive size of the worktree directory. `.agents/` is designed for prose
-and the research records around it; a worktree that has grown to hold generated data,
-fixtures, or tooling is worth knowing about, because every byte is pushed on each `sync`
-and searched by each `grep`. The threshold is deliberately far above ordinary prose
-growth. `doctor` does not duplicate this: file size is a memory-state fact, and this
-document assigns those to `status`. After the table, a `Blocked on you:` section is printed
+large, with the measurements that exceeded their limits. The signal is informational.
+
+Size is the current on-disk bytes of regular files in the working tree, not Git history or
+staged content. Git's standard ignore rules split it into two tallies that are never added
+together. Memory is tracked paths, including ignored ones, plus untracked paths that are
+not ignored. Over 5 MiB (5,242,880 bytes) it reports `heavy memory`. Ignored files over
+5 MiB on their own report `large ignored files`. Both signals are informational. `.agents/`
+is designed for prose and the research records around it: heavy memory is content `sync`
+commits and pushes, and large ignored files are local disk use. The threshold is
+deliberately far above ordinary prose growth. `doctor` does not duplicate this: file size
+is a memory-state fact, and this document assigns those to `status`.
+
+Symlinks are not followed or counted, Git metadata is not counted, and a path removed
+during the measurement is skipped. A nested repository adds nothing to memory; an ignored
+one counts its files without `.git`. Any other failure to list or read reports
+`size unavailable` in place of both signals. The listing writes no index. After the table, a `Blocked on you:` section is printed
 when any attached worktree has a line beginning exactly `Blocked on you:` in a direct
 `plans/*.md` child, or an `open` or `active` thread with a `user_blocker`. A plan item
 prints the project key and that marker's first physical line; a thread item prints

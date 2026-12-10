@@ -1,7 +1,7 @@
 import path from "node:path";
 import { aheadBehind, dirtyCount, lastCommit, listProjectWorktrees, vaultDir } from "../git";
 import { clearProgress, countLabel, displayPath, shorten, showProgress } from "../format";
-import { WORKTREE_WEIGHT_KB_THRESHOLD, worktreeWeightKb } from "../layout";
+import { memoryWeight, WEIGHT_THRESHOLD_BYTES } from "../memory-weight";
 import { currentStateOverages, parentFreshness, readCurrentState } from "../current-state";
 import { blockedOnYouLines } from "../memory-files";
 import { unattachedBranches } from "../vault";
@@ -72,11 +72,9 @@ function staleLabel(commitsPast: number | null): string {
   return `stale (parent ${countLabel(commitsPast, "commit")} past stamp)`;
 }
 
-// `du -sh`-style: K/M/G, one decimal above K. Only ever called above the
-// 5MiB threshold in practice, so K is unreachable today but kept for sanity.
-function formatWeight(kb: number): string {
-  if (kb < 1024) return `${Math.round(kb)}K`;
-  const mb = kb / 1024;
+// Only called above the 5MiB threshold: M or G, one decimal.
+function formatWeight(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
   if (mb < 1024) return `${mb.toFixed(1)}M`;
   return `${(mb / 1024).toFixed(1)}G`;
 }
@@ -107,6 +105,8 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   let staleTotal = 0;
   let oversizedTotal = 0;
   let heavyTotal = 0;
+  let ignoredTotal = 0;
+  let unmeasuredTotal = 0;
   const rows: string[][] = [];
   const missingBranches: string[] = [];
   const blockers: Array<{ project: string; line: string }> = [];
@@ -136,10 +136,18 @@ export async function statusCommand(marrowHome: string): Promise<number> {
       oversizedTotal++;
       signals.push(`large current-state.md (${overages.map(({ size }) => size).join(", ")})`);
     }
-    const weightKb = await worktreeWeightKb(wt.path);
-    if (weightKb > WORKTREE_WEIGHT_KB_THRESHOLD) {
+    const weight = await memoryWeight(wt.path);
+    if (!weight) {
+      unmeasuredTotal++;
+      signals.push("size unavailable");
+    }
+    if (weight && weight.memory > WEIGHT_THRESHOLD_BYTES) {
       heavyTotal++;
-      signals.push(`heavy worktree (${formatWeight(weightKb)})`);
+      signals.push(`heavy memory (${formatWeight(weight.memory)})`);
+    }
+    if (weight && weight.ignored > WEIGHT_THRESHOLD_BYTES) {
+      ignoredTotal++;
+      signals.push(`large ignored files (${formatWeight(weight.ignored)})`);
     }
     const threads = await threadHealth(wt.path);
     if (threads.invalid.length > 0) signals.push(countLabel(threads.invalid.length, "invalid thread record"));
@@ -175,7 +183,9 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   const memory = [
     staleTotal > 0 ? countLabel(staleTotal, "stale project") : "",
     oversizedTotal > 0 ? countLabel(oversizedTotal, "oversized current-state.md", "oversized current-state.md files") : "",
-    heavyTotal > 0 ? countLabel(heavyTotal, "heavy worktree", "heavy worktrees") : "",
+    heavyTotal > 0 ? `${heavyTotal} with heavy memory` : "",
+    ignoredTotal > 0 ? `${ignoredTotal} with large ignored files` : "",
+    unmeasuredTotal > 0 ? `${unmeasuredTotal} with size unavailable` : "",
     blockers.length > 0 ? `${blockers.length} blocked on you` : "",
   ].filter(Boolean);
   const memorySummary = memory.length > 0 ? `, ${memory.join(", ")}` : "";

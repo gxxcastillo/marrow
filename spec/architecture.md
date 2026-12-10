@@ -118,10 +118,11 @@ marrow/
 │   ├── history-log.ts       # one branch's tip and per-commit changes for history
 │   ├── gitignore.ts         # parent-repo .agents/ ignore-state handling
 │   ├── identity.ts          # stable project identity resolution
-│   ├── layout.ts            # structural .agents/ facts: plan placement, worktree weight
+│   ├── layout.ts            # structural .agents/ facts: plan placement, tree counts
 │   ├── markdown-links.ts    # link destinations in Markdown text, for links
 │   ├── parent-status.ts     # uncommitted parent changes for status
 │   ├── current-state.ts     # current-state.md: stamp, size limits, parent freshness
+│   ├── memory-weight.ts     # tracked, addable, and ignored on-disk bytes for status
 │   ├── memory-files.ts      # seeding, persistence block, and blocked-line scan
 │   ├── agents-note.ts       # managed note recognition, replace and prepend, line endings
 │   ├── project.ts           # parent instruction block: status, writes
@@ -222,7 +223,7 @@ to gitignore, since there's no enclosing repo to accidentally track it into.
   derive meaning from prose. Everything marrow recognizes today is one of those three:
   the canonical `current-state.md` filename and its stamp format (canonical path,
   verbatim marker), the `Blocked on you:` line and marrow's own template blocks
-  (verbatim markers), and the `current-state.md` line threshold, worktree weight,
+  (verbatim markers), and the `current-state.md` line threshold, memory size,
   plan-file placement, and unrecognized-root-file detection (structural facts).
 
   One structured record is the exception: `threads/<id>.md` (`../CONVENTION.md` →

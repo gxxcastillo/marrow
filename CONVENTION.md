@@ -361,10 +361,11 @@ own one — `research/<slug>.md` alongside a `research/<slug>/` directory holdin
 scripts, fixtures, and outputs that record depends on. The workspace is an attachment to
 that artifact, not an artifact itself: nothing here defines types for what goes inside it,
 and no rule below applies to its contents. Keep it beside the record that explains it,
-delete it with that record, and remember that everything in `.agents/` is pushed on every
-sync and searched by every `marrow grep` — a workspace that has become large or purely
+delete it with that record, and remember that `marrow sync` commits and pushes every file in
+`.agents/` that Git does not ignore — a workspace that has become large or purely
 generated is a candidate for the project's own repo, ignored scratch space, or deletion.
-`marrow status` reports a worktree over 5MB as heavy for this reason.
+For this reason `marrow status` reports memory (tracked plus addable files) over 5 MiB as
+heavy, and reports large ignored files separately.
 
 ### Moving between types
 

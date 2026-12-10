@@ -1,10 +1,6 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
-// 5MiB. Flags today's one outlier (pho, ~5.6M) with >10x headroom over the
-// next-largest real worktree (472K) — see `plans/layout-recognition-plan.md`.
-export const WORKTREE_WEIGHT_KB_THRESHOLD = 5 * 1024;
-
 // Direct `*-plan.md` children of the worktree root, not `plans/*.md`. This
 // catches only the legacy `-plan.md` naming: current guidance places plans at
 // `plans/<slug>.md` (`../CONVENTION.md` → Files — the suffix stutters, though
@@ -38,24 +34,6 @@ export async function unrecognizedRootFiles(agentsPath: string): Promise<string[
     .map((entry) => entry.name)
     .filter((name) => !RECOGNIZED_ROOT_FILES.has(name))
     .sort();
-}
-
-async function directorySizeBytes(dirPath: string): Promise<number> {
-  let total = 0;
-  for (const entry of await readdir(dirPath, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) continue;
-    const fullPath = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) total += await directorySizeBytes(fullPath);
-    else if (entry.isFile()) total += (await stat(fullPath)).size;
-  }
-  return total;
-}
-
-// Recursive size of the whole worktree directory, in KB. A worktree's own
-// `.git` is a small pointer file (the real object store lives in the vault's
-// bare repo), so this measures content, not git bookkeeping.
-export async function worktreeWeightKb(agentsPath: string): Promise<number> {
-  return (await directorySizeBytes(agentsPath)) / 1024;
 }
 
 // File count and total size under `dir`, optionally skipping `.git` entries — the before/after

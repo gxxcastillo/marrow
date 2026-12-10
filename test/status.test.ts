@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, readFile, rename, utimes } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { chmod, mkdir, readFile, rename, rm, symlink, utimes } from "node:fs/promises";
 import path from "node:path";
 import { statusCommand } from "../src/commands/status";
 import { git } from "../src/git";
+import { memoryWeight } from "../src/memory-weight";
 import { parentChanges } from "../src/parent-status";
 import {
   addProjectWorktree,
@@ -130,24 +132,6 @@ describe("status", () => {
     expect(outLines[0]).toBe("1 project: all clean, all synced");
     expect(outLines).toHaveLength(5);
     expect(outLines[4]).toContain("clean, synced");
-  });
-
-  test("flags a worktree over the weight threshold as heavy", async () => {
-    const agentsPath = await addProjectWorktree(fx, "alpha");
-    await Bun.write(path.join(agentsPath, "big.bin"), Buffer.alloc(6 * 1024 * 1024));
-
-    const { outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
-    expect(outLines[0]).toContain("1 heavy worktree");
-    expect(outLines[4]).toContain("heavy worktree (6.0M)");
-  });
-
-  test("does not flag a worktree under the weight threshold", async () => {
-    const agentsPath = await addProjectWorktree(fx, "alpha");
-    await Bun.write(path.join(agentsPath, "small.bin"), Buffer.alloc(4 * 1024 * 1024));
-
-    const { outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
-    expect(outLines[0]).not.toContain("heavy worktree");
-    expect(outLines[4]).not.toContain("heavy worktree");
   });
 
   test("shows the branch key without rewriting it", async () => {
@@ -515,5 +499,224 @@ describe("status parent worktrees", () => {
     const missingAt = after.findIndex((line) => line.includes("missing its worktree directory"));
     expect(after[unattachedAt - 1]).toBe("");
     expect(after[missingAt - 1]).toBe("");
+  });
+});
+
+describe("status memory size", () => {
+  const MIB = 1024 * 1024;
+  let fx: Fixture;
+  let agentsPath: string;
+
+  beforeEach(async () => {
+    fx = await makeFixture();
+    agentsPath = await addProjectWorktree(fx, "alpha");
+  });
+
+  afterEach(async () => {
+    await fx.cleanup();
+  });
+
+  const write = (name: string, bytes: number) => Bun.write(path.join(agentsPath, name), Buffer.alloc(bytes));
+  const output = async () => (await captureLogs(() => statusCommand(fx.marrowHome))).outLines;
+
+  test("reports ignored data alone, apart from small memory", async () => {
+    await Bun.write(path.join(agentsPath, ".gitignore"), "cache/\n");
+    await write("cache/blob.bin", 6 * MIB);
+    await write("notes.bin", MIB / 2);
+
+    const lines = await output();
+    expect(lines[0]).toContain("1 with large ignored files");
+    expect(lines[4]).toContain("large ignored files (6.0M)");
+    expect(lines.join("\n")).not.toContain("heavy memory");
+  });
+
+  test("keeps the two tallies separate", async () => {
+    await Bun.write(path.join(agentsPath, ".gitignore"), "cache/\n");
+    await write("cache/blob.bin", 3 * MIB);
+    await write("notes.bin", 3 * MIB);
+
+    expect((await output())[0]).not.toMatch(/heavy|ignored/);
+  });
+
+  test("counts tracked evidence, including an ignored file that is tracked", async () => {
+    await Bun.write(path.join(agentsPath, ".gitignore"), "*.bin\n");
+    await write("evidence.bin", 6 * MIB);
+    await git(["add", "-f", ".gitignore", "evidence.bin"], agentsPath);
+    await git(["commit", "-q", "-m", "alpha: evidence"], agentsPath);
+
+    const lines = await output();
+    expect(lines[0]).toContain("1 with heavy memory");
+    expect(lines[4]).toContain("heavy memory (6.0M)");
+    expect(lines.join("\n")).not.toContain("large ignored files");
+  });
+
+  test("counts an addable untracked file", async () => {
+    await write("new/big.bin", 6 * MIB);
+    expect((await output())[4]).toContain("heavy memory (6.0M)");
+  });
+
+  test("applies the threshold strictly to both tallies", async () => {
+    const seed = Bun.file(path.join(agentsPath, "README.md")).size;
+    const rules = "cache/\n";
+    await Bun.write(path.join(agentsPath, ".gitignore"), rules);
+    await write("big.bin", 5 * MIB - seed - rules.length);
+    await write("cache/blob.bin", 5 * MIB);
+    expect(await memoryWeight(agentsPath)).toEqual({ memory: 5 * MIB, ignored: 5 * MIB });
+    expect((await output())[0]).not.toMatch(/heavy|ignored/);
+
+    await write("big.bin", 5 * MIB - seed - rules.length + 1);
+    await write("cache/blob.bin", 5 * MIB + 1);
+    const lines = await output();
+    expect(lines[4]).toContain("heavy memory (5.0M)");
+    expect(lines[4]).toContain("large ignored files (5.0M)");
+  });
+
+  test("measures working-tree bytes across staged, unstaged, and deleted paths", async () => {
+    const seed = Bun.file(path.join(agentsPath, "README.md")).size;
+    await write("grown", 10);
+    await write("shrunk", 4000);
+    await write("gone", 4000);
+    await write("replaced/inside", 4000);
+    await git(["add", "-A"], agentsPath);
+    await write("grown", 100);
+    await write("shrunk", 20);
+    await rm(path.join(agentsPath, "gone"));
+    await rm(path.join(agentsPath, "replaced"), { recursive: true });
+    await write("replaced", 3);
+
+    expect(await memoryWeight(agentsPath)).toEqual({ memory: seed + 100 + 20 + 3, ignored: 0 });
+  });
+
+  test("counts an unmerged path once", async () => {
+    const commit = async (text: string) => {
+      await Bun.write(path.join(agentsPath, "README.md"), text);
+      await git(["commit", "-q", "-am", "alpha: edit"], agentsPath);
+    };
+    await git(["branch", "side"], agentsPath);
+    await commit("ours\n");
+    await git(["checkout", "-q", "side"], agentsPath);
+    await commit("theirs\n");
+    expect((await git(["merge", "alpha"], agentsPath)).code).not.toBe(0);
+
+    const size = Bun.file(path.join(agentsPath, "README.md")).size;
+    expect((await memoryWeight(agentsPath))?.memory).toBe(size);
+  });
+
+  test("handles unusual names and never follows symlinks", async () => {
+    const seed = Bun.file(path.join(agentsPath, "README.md")).size;
+    const outside = path.join(fx.root, "outside");
+    await mkdir(outside);
+    await Bun.write(path.join(outside, "inside"), Buffer.alloc(6 * MIB));
+    await write("dir/inside", 7);
+    await write(' odd\n"né ', 11);
+    await git(["add", "-A"], agentsPath);
+    await rm(path.join(agentsPath, "dir"), { recursive: true });
+    await symlink(outside, path.join(agentsPath, "dir"));
+    await symlink(path.join(outside, "inside"), path.join(agentsPath, "link"));
+
+    expect(await memoryWeight(agentsPath)).toEqual({ memory: seed + 11, ignored: 0 });
+  });
+
+  test("leaves Git metadata out of nested repositories", async () => {
+    const seed = Bun.file(path.join(agentsPath, "README.md")).size;
+    const rules = "cache/\n";
+    await Bun.write(path.join(agentsPath, ".gitignore"), rules);
+    for (const dir of ["cache/clone", "vendored"]) {
+      await mkdir(path.join(agentsPath, dir), { recursive: true });
+      await git(["init", "-q"], path.join(agentsPath, dir));
+      await write(`${dir}/file`, 13);
+    }
+
+    expect(await memoryWeight(agentsPath)).toEqual({ memory: seed + rules.length, ignored: 13 });
+  });
+
+  test("does not rewrite the index", async () => {
+    const index = (await git(["rev-parse", "--git-path", "index"], agentsPath)).stdout;
+    await utimes(path.join(agentsPath, "README.md"), new Date(0), new Date(0));
+    const before = await readFile(path.resolve(agentsPath, index));
+
+    await memoryWeight(agentsPath);
+    expect(await readFile(path.resolve(agentsPath, index))).toEqual(before);
+  });
+
+  test("ignores inherited Git variables", async () => {
+    await Bun.write(path.join(agentsPath, ".gitignore"), "cache/\n");
+    await write("cache/blob.bin", 7);
+    const expected = await memoryWeight(agentsPath);
+    const other = path.join(fx.root, "other");
+    await mkdir(other);
+    await git(["init", "-q"], other);
+
+    const inherited = {
+      GIT_DIR: path.join(other, ".git"),
+      GIT_WORK_TREE: other,
+      GIT_INDEX_FILE: path.join(other, "index"),
+      GIT_ICASE_PATHSPECS: "1",
+    };
+    const saved = Object.keys(inherited).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, inherited);
+    try {
+      expect(await memoryWeight(agentsPath)).toEqual(expected);
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
+  test("skips a nested directory removed during the walk", async () => {
+    await Bun.write(path.join(agentsPath, ".gitignore"), "cache/\n");
+    await mkdir(path.join(agentsPath, "cache/clone"), { recursive: true });
+    await git(["init", "-q"], path.join(agentsPath, "cache/clone"));
+    await write("cache/clone/kept", 13);
+    await write("cache/clone/removed/file", 17);
+    await write("cache/clone/replaced/file", 19);
+
+    const readdir = fs.readdirSync;
+    const spy = spyOn(fs, "readdirSync").mockImplementation(((target: string) => {
+      const name = path.basename(target);
+      if (name === "removed" || name === "replaced") fs.rmSync(target, { recursive: true });
+      if (name === "replaced") fs.writeFileSync(target, "");
+      return readdir(target);
+    }) as typeof fs.readdirSync);
+    try {
+      expect((await memoryWeight(agentsPath))?.ignored).toBe(13);
+      expect(spy).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // Root reads through file permissions.
+  test.skipIf(process.getuid?.() === 0)("reports an unreadable .gitignore as unavailable", async () => {
+    const rules = path.join(agentsPath, ".gitignore");
+    await Bun.write(rules, "cache/\n");
+    await write("cache/blob.bin", 10);
+    await chmod(rules, 0o000);
+    try {
+      expect(await memoryWeight(agentsPath)).toBeNull();
+      expect((await output())[4]).toContain("size unavailable");
+    } finally {
+      await chmod(rules, 0o644);
+    }
+  });
+
+  // Root reads through directory permissions.
+  test.skipIf(process.getuid?.() === 0)("reports an unreadable directory as unavailable, not small", async () => {
+    await Bun.write(path.join(agentsPath, ".gitignore"), "cache/\n");
+    for (const name of ["locked", "cache"]) {
+      await write(`${name}/blob.bin`, 10);
+      const dir = path.join(agentsPath, name);
+      await chmod(dir, 0o000);
+      try {
+        expect(await memoryWeight(agentsPath)).toBeNull();
+        const lines = await output();
+        expect(lines[0]).toContain("1 with size unavailable");
+        expect(lines[4]).toContain("size unavailable");
+      } finally {
+        await chmod(dir, 0o755);
+      }
+    }
   });
 });
