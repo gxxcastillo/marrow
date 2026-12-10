@@ -285,6 +285,11 @@ parent that is not a git repo, and a clean project (no commit) stay silent. This
 slip a commit-count threshold misses: memory synced after parent work landed, with the
 resumption record left at older state.
 
+After committing a project, `sync` also warns on stderr when `current-state.md` is over 300
+physical lines, the same threshold `status` reports as large. The `WARN` names the project and
+its line count, whether or not the commit touched the file. It does not change the exit code
+or block the commit or push. A clean project stays silent.
+
 After every target has been processed (regardless of per-project failures), `sync` pushes
 every project branch attached on this machine — `git push origin <branch>...` over the
 full local worktree list, not just the named targets — run once from

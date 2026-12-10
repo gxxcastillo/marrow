@@ -224,6 +224,37 @@ describe("sync", () => {
     expect(errLines.join("\n")).not.toContain("dirty projects");
   });
 
+  describe("large current-state warning", () => {
+    async function syncWithLines(count: number) {
+      const agentsPath = await addProjectWorktree(fx, "alpha");
+      await Bun.write(path.join(agentsPath, "current-state.md"), "line\n".repeat(count));
+      const result = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+      return { ...result, agentsPath };
+    }
+
+    test("warns, but still commits, past 300 lines", async () => {
+      const { code, errLines, agentsPath } = await syncWithLines(301);
+      expect(code).toBe(0);
+      expect(await dirtyCount(agentsPath)).toBe(0);
+      expect(errLines.join("\n")).toContain("alpha: WARN current-state.md is 301 lines (over 300)");
+    });
+
+    test("stays quiet at 300 lines", async () => {
+      const { errLines } = await syncWithLines(300);
+      expect(errLines.join("\n")).not.toContain("lines (over 300)");
+    });
+
+    test("warns when the commit leaves the large file alone, and not on a clean project", async () => {
+      const { agentsPath } = await syncWithLines(301);
+      const clean = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+      expect(clean.errLines.join("\n")).not.toContain("lines (over 300)");
+
+      await Bun.write(path.join(agentsPath, "note.md"), "note\n");
+      const { errLines } = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+      expect(errLines.join("\n")).toContain("alpha: WARN current-state.md is 301 lines");
+    });
+  });
+
   describe("stale stamp warning", () => {
     // Parent repo with one commit; .agents/ stamped at that commit.
     async function stampedProject(): Promise<{ parent: string; agentsPath: string }> {

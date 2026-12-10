@@ -1,6 +1,6 @@
 import path from "node:path";
 import { aheadBehind, dirtyCount, git, hasOrigin, listProjectWorktrees, vaultDir } from "../git";
-import { parentFreshness, readCurrentState } from "../memory-files";
+import { CURRENT_STATE_LINE_THRESHOLD, parentFreshness, readCurrentState } from "../memory-files";
 import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
 
 export interface SyncOptions {
@@ -56,6 +56,15 @@ async function staleStampWarning(name: string, agentsPath: string): Promise<stri
   return `${name}: WARN current-state.md not in this sync; parent HEAD is ${count} past its stamp @${stamp.revision}. ` +
     `Re-read current-state.md against those commits and reconcile it, then update the stamp ` +
     `(refreshing the stamp alone certifies state nobody checked), then re-run: marrow sync ${name}`;
+}
+
+// The moment of writing is when the author still knows what is safe to cut. Warn-only, and a
+// line count only: marrow never decides what is expendable.
+async function largeStateWarning(name: string, agentsPath: string): Promise<string | null> {
+  const lines = (await readCurrentState(agentsPath))?.lineCount ?? 0;
+  if (lines <= CURRENT_STATE_LINE_THRESHOLD) return null;
+  return `${name}: WARN current-state.md is ${lines} lines (over ${CURRENT_STATE_LINE_THRESHOLD}). ` +
+    `Collapse landed work to current facts and links, then re-run: marrow sync ${name}`;
 }
 
 export async function syncCommand(targets: string[], opts: SyncOptions, marrowHome: string): Promise<number> {
@@ -123,6 +132,8 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
       // landed as errored (exit code) or skip nothing else — the warning is best-effort.
       const stale = await staleStampWarning(name, wt.path).catch(() => null);
       if (stale) report(stale, true);
+      const large = await largeStateWarning(name, wt.path).catch(() => null);
+      if (large) report(large, true);
     } catch (err) {
       hadError = true;
       report(`${wt.branch}: ERROR ${(err as Error).message}`, true);
