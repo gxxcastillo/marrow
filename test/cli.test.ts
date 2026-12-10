@@ -23,7 +23,7 @@ describe("cli dispatch", () => {
     expect(code).toBe(0);
     expect(errLines).toEqual([]);
     const usage = outLines.join("\n");
-    for (const name of ["init", "publish", "status", "sync", "attach", "detach", "doctor", "grep", "convention", "update"]) {
+    for (const name of ["init", "publish", "status", "sync", "attach", "detach", "doctor", "grep", "history", "convention", "update"]) {
       expect(usage).toContain(name);
     }
   });
@@ -88,6 +88,7 @@ describe("cli dispatch", () => {
     ["publish", "usage: marrow publish <owner>/<repo> [--dry-run]"],
     ["attach", "usage: marrow attach <project-path> [--id <stable-id>] [--dry-run]"],
     ["grep", "usage: marrow grep <pattern> [rg-args...]"],
+    ["history", "usage: marrow history <path-fragment> [--project <project>]"],
   ])("%s without its required argument exits 2", async (command, expected) => {
     const { code, outLines, errLines } = await call([command]);
     expect(code).toBe(2);
@@ -191,6 +192,7 @@ describe("first-run guard (no vault yet)", () => {
     ["attach", ["/tmp/whatever"]],
     ["doctor", []],
     ["grep", ["pattern"]],
+    ["history", ["fragment"]],
     ["detach", ["whatever"]],
     ["publish", ["owner/repo"]],
   ])("%s fails with one actionable line and exit 1 when there's no vault yet", async (command, args) => {

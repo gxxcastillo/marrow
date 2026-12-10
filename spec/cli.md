@@ -40,6 +40,7 @@ table.
 | [`detach`](#detach)         | end attachment, keeping ordinary files by default or parking them in the vault             | project worktree                            |
 | [`doctor`](#doctor)         | verify marrow's setup and safety                                                          | vault remote refs (`fetch --prune` only)    |
 | [`grep`](#grep)             | search across all project worktrees                                                       | no                                          |
+| [`history`](#history)       | find deleted files and earlier versions in one project's memory, by path                  | no                                          |
 | [`thread`](#thread)         | create, inspect, and update tracked work records in a project's `threads/`                | one thread file per mutation; ignore rule   |
 | [`convention`](#convention) | print `CONVENTION.md`                                                                     | no                                          |
 | [`update`](#update)         | update the managed install from its tracked `main` branch                                 | managed install                             |
@@ -764,6 +765,67 @@ Otherwise, once `rg` is confirmed on `PATH`, the exit code is whatever the `rg` 
 returns — conventionally `0` (match found), `1` (no match), `2` (usage/other error). `1`
 also results if `rg` isn't on `PATH`; `2` also results from `marrow`'s own dispatch if
 `<pattern>` is omitted entirely.
+
+## `history`
+
+```
+marrow history <path-fragment> [--project <project>]
+```
+
+Looks up paths in the commits of one project's local branch in the vault. `grep` searches
+current worktree contents. `history` searches past and present paths, not contents.
+
+**Project selection** is the same as [`thread`](#thread): `--project`, else the worktree
+containing the current directory. Naming a vault branch that is not attached on this
+machine exits `1` and says to attach it. A missing worktree directory is an error.
+
+**Matching.** `<path-fragment>` is a case-insensitive substring of the path relative to
+`.agents/`, not a glob. An empty fragment lists every path. Earlier names of a matching
+path are listed too. They are linked by the renames in any diff, including a merge's diff
+against each parent, so a listed name can be only loosely related. Renames are git's
+similarity detection: a file renamed and heavily rewritten in one commit shows as a removal
+and a new path. Empty files are never paired.
+
+**Output.** Paths in sorted order. Each path has a header line, then one line per version:
+commit date, commit, and a command that writes that version's original bytes to stdout.
+The command names the vault by absolute path.
+
+```
+notes/old plan.md  (not in the current tip; removed in 2026-03-04 5f0c2a9d1b7e)
+  2026-03-02  9b1e4c77a0d2  git --git-dir=/home/me/.marrow/vault.git cat-file blob 3c9a51e0f2b8
+  2026-03-01  0d4f8a216c35  git --git-dir=/home/me/.marrow/vault.git cat-file blob a17be93d4c60
+```
+
+**Header.** It starts with `current` or `not in the current tip`, decided only by whether
+the branch's last commit has a file at the path. The rest are statements about single
+commits:
+
+- `renamed to <path> in <date> <commit>` and `removed in <date> <commit>`, only for a path
+  not in the tip. Every such commit is listed.
+- `renamed from <path> in <date> <commit>`.
+- `a merge diff pairs it with <path>`: a rename seen only between a merge and some of its
+  parents. It does not say which name came first or which was kept.
+
+A merge commit counts as removing or renaming a path only when its diff against every
+parent shows that change.
+
+**Versions.** Every distinct content committed at the path, listed once, dated at the
+newest commit that wrote it: a commit none of whose parents had that content at that path.
+The content in the tip is first for a current path. The rest are newest first.
+
+**Merges.** The line `history crosses a merge: order and dates do not show which content
+was kept` follows the header when a merge's diff against any parent lists the path, or when
+the commits that changed the path are not all ancestors of one another. Without that line
+the order is the order in which the contents were written. `history` does not work out
+which content a merge kept.
+
+`history` writes nothing: no fetch, no checkout, no lock files. Commits not yet merged
+into the local branch and uncommitted changes are not searched. Git settings that change
+log output, such as `diff.renameLimit` and `diff.orderFile`, are overridden.
+
+**Exit codes.** `0`: at least one path matched. `1`: no path matched, the branch has no
+commits, the project did not resolve, or a git command failed. A failure prints one
+`history:` line. `2`: usage error.
 
 ## `thread`
 

@@ -210,6 +210,7 @@ marrow refresh                         # reconcile every attached project's foot
 marrow status                          # attached memory needing attention
 marrow sync                            # commit + push everything dirty
 marrow grep "TODO" -C2                 # search across every attached project
+marrow history "old plan"              # deleted files and earlier versions, by path
 marrow doctor                          # verify marrow's setup and safety
 marrow update                          # update the managed install (refuses a dev checkout)
 marrow --help                          # command list; <command> --help for one

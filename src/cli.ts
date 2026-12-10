@@ -4,6 +4,7 @@ import { conventionCommand } from "./commands/convention";
 import { detachCommand } from "./commands/detach";
 import { doctorCommand } from "./commands/doctor";
 import { grepCommand } from "./commands/grep";
+import { historyCommand } from "./commands/history";
 import { initCommand } from "./commands/init";
 import { publishCommand } from "./commands/publish";
 import { refreshCommand } from "./commands/refresh";
@@ -101,6 +102,19 @@ const COMMANDS: Record<string, Command> = {
     minArgs: 1,
     raw: true,
     run: ({ positionals }, ctx) => grepCommand(positionals[0], positionals.slice(1), ctx.marrowHome),
+  },
+
+  history: {
+    args: "<path-fragment> [--project <project>]",
+    summary: "find deleted files and earlier versions in a project's memory",
+    options: { project: { type: "string", desc: "project to search (default: the one containing the current directory)" } },
+    minArgs: 1, maxArgs: 1,
+    help:
+      "Matches the fragment against every path ever committed on the project's branch, ignoring case.\n" +
+      "An empty fragment ('') lists every path. Each version line ends with a command that prints that version.\n" +
+      "Searches paths, not contents. Uncommitted changes are not history. Writes nothing.",
+    run: ({ values, positionals }, ctx) =>
+      historyCommand(positionals[0], values.project as string | undefined, ctx.marrowHome, ctx.cwd),
   },
 
   thread: threadGroup,
