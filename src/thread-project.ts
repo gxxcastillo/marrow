@@ -1,9 +1,10 @@
-// Project selection for `marrow thread` and `marrow history`: --project or the worktree containing the cwd.
+// Project selection for `marrow thread`, `history` and `links`: --project or the worktree containing the cwd.
 // Never falls back to another project (spec/cli.md -> thread -> Project selection).
 
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "./git";
+import { unattachedBranches } from "./vault";
 
 export interface ThreadProject {
   key: string; // stable identity; displayed as <key>#<id>
@@ -48,4 +49,15 @@ export async function resolveThreadProject(marrowHome: string, projectArg: strin
   if (winners.length === 0) return `${command}: no attached project contains ${cwd}; run inside a project or pass --project`;
   if (winners.length > 1) return `${command}: ${cwd} is inside several projects (${winners.map((w) => w.wt.branch).join(", ")}); pass --project`;
   return toProject(winners[0].wt, command);
+}
+
+// The same selection for the read-only lookups, naming a branch that is not attached here as such.
+export async function resolveReadProject(marrowHome: string, projectArg: string | undefined, cwd: string, command: string): Promise<ThreadProject | string> {
+  const project = await resolveThreadProject(marrowHome, projectArg, cwd, command);
+  if (typeof project !== "string" || projectArg === undefined) return project;
+  const vault = vaultDir(marrowHome);
+  const unattached = await unattachedBranches(vault, await listProjectWorktrees(vault));
+  return unattached.includes(projectArg)
+    ? `${command}: ${projectArg} is a vault branch not attached on this machine (attach with \`marrow attach <project-path>\`)`
+    : project;
 }

@@ -34,3 +34,6 @@ export function clearProgress(shown: boolean, message: string): void {
   if (!shown) return;
   process.stdout.write(`\r${" ".repeat(message.length)}\r`);
 }
+
+// A name or line for one line of output: quoted when it holds control characters.
+export const display = (text: string): string => (/[\x00-\x1f\x7f]/.test(text) ? JSON.stringify(text) : text);

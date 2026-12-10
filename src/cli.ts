@@ -6,6 +6,7 @@ import { doctorCommand } from "./commands/doctor";
 import { grepCommand } from "./commands/grep";
 import { historyCommand } from "./commands/history";
 import { initCommand } from "./commands/init";
+import { linksCommand } from "./commands/links";
 import { publishCommand } from "./commands/publish";
 import { refreshCommand } from "./commands/refresh";
 import { statusCommand } from "./commands/status";
@@ -115,6 +116,19 @@ const COMMANDS: Record<string, Command> = {
       "Searches paths, not contents. Uncommitted changes are not history. Writes nothing.",
     run: ({ values, positionals }, ctx) =>
       historyCommand(positionals[0], values.project as string | undefined, ctx.marrowHome, ctx.cwd),
+  },
+
+  links: {
+    args: "<path> [--project <project>]",
+    summary: "find links to a file or directory in a project's memory",
+    options: { project: { type: "string", desc: "project to search (default: the one containing the current directory)" } },
+    minArgs: 1, maxArgs: 1,
+    help:
+      "<path> is relative to the project's .agents/ directory, not to the current directory. It need not exist.\n" +
+      "Lists Markdown links to it, and other lines that name its path, in the project's Markdown files.\n" +
+      "Run before deleting or moving it. Exits 1 when nothing is listed. Writes nothing.",
+    run: ({ values, positionals }, ctx) =>
+      linksCommand(positionals[0], values.project as string | undefined, ctx.marrowHome, ctx.cwd),
   },
 
   thread: threadGroup,

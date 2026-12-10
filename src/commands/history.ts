@@ -2,10 +2,10 @@
 // worktree/ref listing, `git log` and `git ls-tree` against the vault, nothing that writes.
 
 import path from "node:path";
-import { gitRaw, listProjectWorktrees, vaultDir } from "../git";
+import { display } from "../format";
+import { gitRaw, vaultDir } from "../git";
 import { crossesMerge, readHistory, versions, type History } from "../history-log";
-import { resolveThreadProject } from "../thread-project";
-import { unattachedBranches } from "../vault";
+import { resolveReadProject } from "../thread-project";
 
 // Paths containing the fragment, plus every earlier name of those paths.
 function matching({ paths, pairs }: History, fragment: string): string[] {
@@ -18,7 +18,6 @@ function matching({ paths, pairs }: History, fragment: string): string[] {
   return [...found].filter((name) => paths.has(name)).sort();
 }
 
-const display = (path: string): string => (/[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path);
 const shellQuote = (word: string): string => (/^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
 
 function header(name: string, history: History): string {
@@ -52,14 +51,9 @@ function header(name: string, history: History): string {
 async function run(fragment: string, projectArg: string | undefined, marrowHome: string, cwd: string): Promise<number> {
   // Absolute, so the printed commands work from any directory.
   const vault = path.resolve(vaultDir(marrowHome));
-  const project = await resolveThreadProject(marrowHome, projectArg, cwd, "history");
+  const project = await resolveReadProject(marrowHome, projectArg, cwd, "history");
   if (typeof project === "string") {
-    const unattached = await unattachedBranches(vault, await listProjectWorktrees(vault));
-    console.error(
-      projectArg !== undefined && unattached.includes(projectArg)
-        ? `history: ${projectArg} is a vault branch not attached on this machine (attach with \`marrow attach <project-path>\`)`
-        : project,
-    );
+    console.error(project);
     return 1;
   }
 

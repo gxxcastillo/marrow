@@ -119,6 +119,7 @@ marrow/
 │   ├── gitignore.ts         # parent-repo .agents/ ignore-state handling
 │   ├── identity.ts          # stable project identity resolution
 │   ├── layout.ts            # structural .agents/ facts: plan placement, worktree weight
+│   ├── markdown-links.ts    # link destinations in Markdown text, for links
 │   ├── memory-files.ts      # seeding, stamp parsing, and status scans
 │   ├── project.ts           # parent instruction block: recognition, status, writes
 │   ├── remote.ts            # origin configuration and safety checks
@@ -134,14 +135,14 @@ marrow/
 │   ├── thread-resolve.ts    # refs resolved under the lock, with stale-phrase notices
 │   ├── thread-rename.ts     # rename and tidy
 │   ├── thread-errors.ts     # error-text helpers for the writer modules
-│   ├── thread-project.ts    # --project / cwd project selection for thread and history
+│   ├── thread-project.ts    # --project / cwd project selection for thread, history and links
 │   ├── thread-view.ts       # text and JSON renderings of threads
 │   ├── vault.ts             # vault initialization and landing branch
 │   ├── vault-identity.ts    # git author/committer identity check in the vault
 │   ├── version-ledger.ts    # .agents/README.md frontmatter version ledger
 │   └── commands/
 │       ├── init.ts, publish.ts, status.ts, sync.ts, attach.ts, refresh.ts
-│       └── detach.ts, doctor.ts, grep.ts, history.ts, thread.ts, convention.ts, update.ts
+│       └── detach.ts, doctor.ts, grep.ts, history.ts, links.ts, thread.ts, convention.ts, update.ts
 ├── test/                     # bun test; fixtures build a throwaway tool root + vault
 ├── bin/
 │   ├── marrow                # `#!/usr/bin/env bun` shim; exports run() from cli.ts

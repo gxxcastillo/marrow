@@ -827,6 +827,58 @@ log output, such as `diff.renameLimit` and `diff.orderFile`, are overridden.
 commits, the project did not resolve, or a git command failed. A failure prints one
 `history:` line. `2`: usage error.
 
+## `links`
+
+```
+marrow links <path> [--project <project>]
+```
+
+Reports what in one project's memory points at a file or directory there. Run it before
+deleting or moving that path, or afterwards to find the links that broke. It writes nothing.
+
+**Project selection** is the same as [`history`](#history).
+
+**Target.** `<path>` is relative to `.agents/`, not to the current directory. A leading
+`.agents/` is dropped, in any case. An absolute path inside `.agents/` is accepted. A path outside it, or
+`.agents/` itself, is refused. The path need not exist. A target covers the path and
+everything under it. Matching ignores case and Unicode normalization form.
+
+**Files checked.** Every `.md`, `.markdown` and `.mdx` file on disk under `.agents/`,
+committed or not, except files at or under the target. `.git` is skipped. Symlinked files and
+directories are not read and are named in the output. Link destinations and the target
+are also resolved through symlinks, so a link through a symlinked directory counts.
+
+**Links.** Inline links and images, reference definitions (used or not), and `href`/`src`
+attributes. A destination is resolved from the linking file's directory. Anchors, queries,
+titles, `<...>` destinations, percent-encoding, backslash escapes, `&amp;` and numeric
+character references are handled. A destination starting with `/` is tried as a filesystem
+path and as a path from `.agents/`. `file:` URLs are paths. Other URLs are not links to the
+target. This is not a Markdown parser: links are reported wherever they appear, including
+inside code blocks, code spans, HTML comments and front matter.
+
+**Other lines naming its path.** Lines without a reported link that contain the target's
+path relative to `.agents/` as text, in code or not. A target with no `/` or `.` in it is
+searched with a trailing `/`.
+
+**Output.** The resolved target and whether it exists. Then each link as `file:line` and
+destination, and each other line as `file:line` and its text. Then the number of files
+checked and what was not checked: non-Markdown files, the parent project, other projects,
+trackers and other external places, and references by file name or id without the path.
+
+```
+target: plans/old.md  (file) in alpha
+Markdown links to it (1):
+  README.md:12  plans/old.md#goal
+Other lines naming its path (1):
+  current-state.md:5  Next: finish `plans/old.md`.
+Checked 14 Markdown file(s) in /home/me/code/alpha/.agents, leaving out 1 inside the target.
+Not checked: 2 non-Markdown file(s); the parent project; other projects; trackers and other external places; references by file name or id without this path.
+```
+
+**Exit codes.** `0`: at least one line was listed. `1`: nothing was listed, the target was
+refused, the project did not resolve, or a file could not be read. A failure prints one
+`links:` line. `2`: usage error.
+
 ## `thread`
 
 ```
