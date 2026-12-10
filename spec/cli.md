@@ -397,7 +397,15 @@ as a precondition failure (see the state table below). A parent that already **t
 mode, including a no-op result for a project marrow already manages, `attach` checks
 `<project>/AGENTS.md` and `<project>/CLAUDE.md`. A note is recognized by its opener
 (`> [!NOTE]`, case-insensitive) and a markdown link to `.agents/README.md` anywhere in the
-maximal run of consecutive `>`-prefixed lines starting at that opener — there is no
+maximal run of consecutive `>`-prefixed lines starting at that opener. The formatter-folded
+opener `> [!NOTE] > **Agent working memory:** …` (or v1's `**Agent memory:**`), where the
+first two lines were joined, also starts a block. The link alone qualifies only the first
+`[!NOTE]` block in a file. A later block qualifies only if it also carries one of those two
+leads at the start of its first content line, folded or not, so a user's own note that links
+the README is not overwritten. A block with both lead and link is preferred over a link-only
+first block. At most one note per file is read and written: the first with both, else a
+linked first block. Blocks inside a ``` or ~~~ code fence are skipped, so "first" means first outside a fence; a
+fenced first block with the link qualifies only when no block outside a fence does. There is no
 trailing version tag in the note itself; the version it was last written against lives in
 `.agents/README.md`'s `marrow-versions` ledger instead (`CONVENTION.md` → Version ledger).
 This match is a superset of the old tag-anchored shape, so an already-attached project's
@@ -413,11 +421,14 @@ when the note being replaced still has one, else the ledger's existing `agents-n
 else the literal `unknown` (a project whose note has never been recorded in the ledger).
 When neither file has a recognized note at all, live `attach` instead prepends the
 current block to `AGENTS.md` when it exists, otherwise to `CLAUDE.md` when it exists,
-otherwise to a new `AGENTS.md`, printing `marrow .agents note added`. If either checked
+otherwise to a new `AGENTS.md`, printing `marrow .agents note added`. A written note takes
+the line ending of the note it replaces, or the file's predominant ending when that note is
+one line or the note is prepended. If either checked
 file contains `.agents` references outside a recognized marrow note, it prints one count
 row per file, such as `2 existing .agents references found; review for inconsistent
-guidance`. References inside recognized current or stale notes are excluded from this
-review count. Arbitrary `.agents` prose with no recognized note is never interpreted as
+guidance`. References inside the one recognized note per file are excluded from this
+review count; a duplicate note counts. The row prints only when a note is added or updated,
+so a duplicate below a current note is silent until then. Arbitrary `.agents` prose with no recognized note is never interpreted as
 an agents block.
 `--dry-run` prints the same target and review note, with `would update`/`would add`
 phrasing matching which case applies, without writing.

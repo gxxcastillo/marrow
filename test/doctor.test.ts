@@ -175,6 +175,21 @@ describe("doctor", () => {
     expect(line).not.toContain(`v${currentVersion} -> v${currentVersion}`);
   });
 
+  test("reports a formatter-folded note as stale, not missing", async () => {
+    const projectDir = await makeProjectRepo(fx, "alpha", "ignored");
+    await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
+    const agentsMdPath = path.join(projectDir, "AGENTS.md");
+    const original = await readFile(agentsMdPath, "utf8");
+    const folded = original.replace("[!NOTE]\n> ", "[!NOTE] > ");
+    expect(folded).not.toBe(original);
+    await writeFile(agentsMdPath, `> [!NOTE]\n> Unrelated.\n\n${folded}`);
+
+    const { code, outLines } = await captureLogs(() => doctorCommand(fx.marrowHome, fx.toolRoot));
+    expect(code).toBe(0);
+    expect(outLines.find((l) => l.includes("stale marrow .agents note"))).toStartWith("WARN");
+    expect(outLines.join("\n")).not.toContain("no marrow .agents note");
+  });
+
   test("warns when a project's working-memory block is stale, and not for a current one", async () => {
     const alpha = await makeProjectRepo(fx, "alpha", "ignored");
     const beta = await makeProjectRepo(fx, "beta", "ignored");

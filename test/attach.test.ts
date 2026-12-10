@@ -616,6 +616,21 @@ describe("attach", () => {
       expect(agents).toContain("# Existing Guidance");
     });
 
+    test("repairs a formatter-folded note in place instead of prepending a second one", async () => {
+      const projectDir = await makeProjectRepo(fx, "folded-note-block", "ignored");
+      const block = (await agentsBlock(fx.toolRoot, "project")).trim();
+      const folded = block.replace("[!NOTE]\n> ", "[!NOTE] > ");
+      expect(folded).not.toBe(block);
+      await Bun.write(path.join(projectDir, "AGENTS.md"), `# Guidance\n\n${folded}\n\nMore guidance.\n`);
+
+      const { code, outLines } = await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
+
+      expect(code).toBe(0);
+      expect(outLines.join("\n")).toContain("marrow .agents note updated");
+      expect(outLines.join("\n")).not.toContain("marrow .agents note added");
+      expect(await readFile(path.join(projectDir, "AGENTS.md"), "utf8")).toBe(`# Guidance\n\n${block}\n\nMore guidance.\n`);
+    });
+
     test("adopts a project at an explicit path", async () => {
       const projectDir = await makeProjectRepo(fx, "alpha", "ignored", path.join(fx.root, "elsewhere"));
       const { code } = await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));

@@ -122,7 +122,8 @@ marrow/
 │   ├── markdown-links.ts    # link destinations in Markdown text, for links
 │   ├── current-state.ts     # current-state.md: stamp, size limits, parent freshness
 │   ├── memory-files.ts      # seeding, persistence block, and blocked-line scan
-│   ├── project.ts           # parent instruction block: recognition, status, writes
+│   ├── agents-note.ts       # managed note recognition, replace and prepend, line endings
+│   ├── project.ts           # parent instruction block: status, writes
 │   ├── remote.ts            # origin configuration and safety checks
 │   ├── target-resolution.ts # shared target resolution for sync/refresh
 │   ├── thread-json.ts       # strict JSON parsing (duplicate-key rejection)

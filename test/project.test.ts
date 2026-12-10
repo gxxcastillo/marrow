@@ -3,7 +3,8 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { git } from "../src/git";
 import { writeMemoryFiles } from "../src/memory-files";
-import { agentsBlock, findAgentsNote } from "../src/project";
+import { findAgentsNote } from "../src/agents-note";
+import { agentsBlock } from "../src/project";
 import { makeFixture, setTestIdentity, type Fixture } from "./fixtures";
 
 describe("project", () => {
@@ -37,6 +38,29 @@ describe("project", () => {
       const note = findAgentsNote(legacy);
       expect(note).toBeDefined();
       expect(legacy.slice(note!.index, note!.index + note!.length)).toBe(legacy);
+    });
+
+    const link = "[`.agents/README.md`](.agents/README.md)";
+    const reworded = `> [!NOTE]\n> Project memory: read ${link}.`;
+    const example = `> [!NOTE]\n> **Agent working memory:** example ${link}.\n> EXAMPLE ANNOTATION`;
+    const folded = `> [!NOTE] > **Agent working memory:** Read ${link}.`;
+    const found = (content: string) => {
+      const note = findAgentsNote(content);
+      return note && content.slice(note.index, note.index + note.length);
+    };
+
+    test.each(["```", "~~~"])("a %s-fenced example does not outrank the real top note", (fence) => {
+      const content = `${reworded}\n\n${fence}md\n${example}\n${fence}\n`;
+      expect(found(content)).toBe(reworded);
+      expect(found(content.replaceAll("\n", "\r\n"))).toBe(reworded.replaceAll("\n", "\r\n"));
+    });
+
+    test.each([folded, reworded])("a fenced example does not beat the real note after it", (real) => {
+      expect(found(`\`\`\`md\n${example}\n\`\`\`\n\n${real}`)).toBe(real);
+    });
+
+    test("only a matching run closes a fence, and an unclosed fence runs to the end", () => {
+      expect(found(`${reworded}\n\n\`\`\`\`md\n\`\`\`\n~~~~\n${example}\n`)).toBe(reworded);
     });
   });
 

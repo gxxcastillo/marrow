@@ -1,6 +1,13 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  findAgentsNote,
+  prependAgentsNote,
+  replaceAgentsNote,
+  withoutAgentsNote,
+  type NoteSpan,
+} from "./agents-note";
 import { countLabel } from "./format";
 import { renderTemplate, templateVersion } from "./memory-files";
 import { readLedgerEntry, upsertLedgerEntry } from "./version-ledger";
@@ -13,24 +20,9 @@ function normalizedBlock(content: string): string {
   return content.replaceAll("\r\n", "\n").trim();
 }
 
-// Anchored on the `[!NOTE]` opener and the link to `.agents/README.md` — not on
-// headline bold text, which drifts with wording (v1's "Agent memory" vs v2's "Agent
-// working memory"), and no longer on a trailing version tag (the version now lives in
-// the `.agents/README.md` ledger, not the note itself). The match extends across every
-// consecutive `>`-prefixed line starting at the opener, a superset of the old
-// tag-anchored pattern: an old note's trailing `> <p align="right">v3</p>` line is
-// itself `>`-prefixed, so it's still fully captured and replaced, not left as debris.
-const NOTE_BLOCKQUOTE_RE = /^> \[!note\](?:\r?\n>.*)*/im;
-const AGENTS_NOTE_LINK = "[`.agents/README.md`](.agents/README.md)";
 // A legacy tag, if still present within a matched note span, labels a not-yet-migrated
 // project's display version — for output only, never for deciding staleness.
 const LEGACY_VERSION_TAG_RE = /> <p align="right">v(\d+(?:\.\d+)*)<\/p>/;
-
-export function findAgentsNote(content: string): { index: number; length: number } | undefined {
-  const match = NOTE_BLOCKQUOTE_RE.exec(content);
-  if (!match || !match[0].includes(AGENTS_NOTE_LINK)) return undefined;
-  return { index: match.index, length: match[0].length };
-}
 
 // The canonical parent instruction filenames marrow looks for, in priority order.
 // Shared so a caller like `doctor` can name them in a message without restating
@@ -50,7 +42,7 @@ async function parentInstructionFiles(projectDir: string): Promise<{ name: strin
 export type StaleAgentsBlockFile = {
   path: string;
   content: string;
-  note: { index: number; length: number };
+  note: NoteSpan;
   fromVersion: string;
 };
 
@@ -116,18 +108,10 @@ export async function agentsBlockStatus(
 
 async function agentsMentionCounts(projectDir: string): Promise<{ name: string; count: number }[]> {
   return (await parentInstructionFiles(projectDir))
-    .map((file) => {
-      let reviewContent = file.content;
-      let note = findAgentsNote(reviewContent);
-      while (note) {
-        reviewContent = reviewContent.slice(0, note.index) + reviewContent.slice(note.index + note.length);
-        note = findAgentsNote(reviewContent);
-      }
-      return {
-        name: file.name,
-        count: reviewContent.split("\n").filter((line) => line.includes(".agents")).length,
-      };
-    })
+    .map((file) => ({
+      name: file.name,
+      count: withoutAgentsNote(file.content).split("\n").filter((line) => line.includes(".agents")).length,
+    }))
     .filter((file) => file.count > 0);
 }
 
@@ -150,13 +134,6 @@ function reviewNotes(counts: { name: string; count: number }[]): string[] {
     ({ name, count }) =>
       `  ${name.padEnd(25)} ${countLabel(count, "existing .agents reference", "existing .agents references")} found; review for inconsistent guidance`,
   );
-}
-
-// Joins the block with whatever follows using exactly one blank line, regardless of
-// how much (if any) whitespace already separated them.
-function joinWithBlankLine(head: string, tail: string): string {
-  const trimmedTail = tail.replace(/^\n+/, "");
-  return trimmedTail.length === 0 ? `${head}\n` : `${head}\n\n${trimmedTail}`;
 }
 
 // After writing the note into the parent project, records the template version marrow
@@ -204,9 +181,7 @@ export async function ensureAgentsBlock(
     for (const file of status.files) {
       const relativeTarget = path.relative(projectDir, file.path);
       const label = updateLabel(file.fromVersion, status.currentVersion);
-      const before = file.content.slice(0, file.note.index);
-      const after = file.content.slice(file.note.index + file.note.length);
-      await writeFile(file.path, before + joinWithBlankLine(block, after));
+      await writeFile(file.path, replaceAgentsNote(file.content, file.note, block));
       console.log(`  ${relativeTarget.padEnd(25)} marrow .agents note updated (${label})`);
     }
     await recordAgentsNoteVersion(toolRoot, agentsPath);
@@ -226,7 +201,7 @@ export async function ensureAgentsBlock(
   await mkdir(projectDir, { recursive: true });
   const block = normalizedBlock(await agentsBlock(toolRoot, project));
   const existing = existsSync(target) ? await readFile(target, "utf8") : "";
-  await writeFile(target, joinWithBlankLine(block, existing));
+  await writeFile(target, prependAgentsNote(existing, block));
   await recordAgentsNoteVersion(toolRoot, agentsPath);
   console.log("");
   console.log("Project instructions:");

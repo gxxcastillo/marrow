@@ -5,7 +5,7 @@ import path from "node:path";
 import { attachCommand } from "../src/commands/attach";
 import { refreshCommand } from "../src/commands/refresh";
 import { git, vaultDir } from "../src/git";
-import { agentsBlockStatus } from "../src/project";
+import { agentsBlock, agentsBlockStatus } from "../src/project";
 import { deleteWorktreeDir, makeFixture, makeProjectRepo, setTestIdentity, type Fixture } from "./fixtures";
 import { captureLogs } from "./helpers";
 import { seedThread } from "./thread-seed";
@@ -154,6 +154,120 @@ describe("refresh", () => {
     expect(existsSync(path.join(alpha, "CLAUDE.md"))).toBe(true);
     const settings = JSON.parse(await readFile(path.join(alpha, ".claude", "settings.json"), "utf8"));
     expect(settings.autoMemoryEnabled).toBe(false);
+  });
+
+  for (const [label, eol] of [["LF", "\n"], ["CRLF", "\r\n"]]) {
+    test(`repairs a formatter-folded note once and leaves surrounding ${label} text alone`, async () => {
+      const alpha = await makeProjectRepo(fx, "alpha", "ignored");
+      await captureLogs(() => attachCommand(alpha, {}, fx.marrowHome, fx.toolRoot));
+      const agentsMdPath = path.join(alpha, "AGENTS.md");
+      const block = (await agentsBlock(fx.toolRoot, "alpha")).trim().replaceAll("\n", eol);
+      const folded = block.replace(`[!NOTE]${eol}> `, "[!NOTE] > ");
+      expect(folded).toStartWith("> [!NOTE] > **Agent working memory:** Read ");
+      // An unrelated admonition and two lookalikes: no managed lead, and no README link.
+      const head = [
+        "# Alpha", "",
+        "> [!NOTE]", "> Run the tests first.", "",
+        "> [!NOTE] > See [`.agents/README.md`](.agents/README.md).", "",
+        "> [!NOTE] > **Agent working memory:** is described elsewhere.", "", "",
+      ].join(eol);
+      const tail = ["", "", "## Build", "", "Plans live in .agents/plans.", ""].join(eol);
+      await writeFile(agentsMdPath, head + folded + tail);
+
+      const dry = await captureLogs(() => refreshCommand(["alpha"], { dryRun: true }, fx.marrowHome, fx.toolRoot));
+      expect(dry.code).toBe(0);
+      expect(dry.outLines.filter((line) => line.includes("would update marrow .agents note"))).toHaveLength(1);
+      expect(dry.outLines.join("\n")).not.toContain("would add marrow .agents note");
+      // The README link lookalike and the prose line stay under review.
+      expect(dry.outLines.join("\n")).toContain("2 existing .agents references found");
+      expect(await readFile(agentsMdPath, "utf8")).toBe(head + folded + tail);
+
+      const live = await captureLogs(() => refreshCommand(["alpha"], {}, fx.marrowHome, fx.toolRoot));
+      expect(live.code).toBe(0);
+      expect(live.outLines.join("\n")).toContain("marrow .agents note updated");
+      expect(await readFile(agentsMdPath, "utf8")).toBe(head + block + tail);
+
+      const again = await captureLogs(() => refreshCommand(["alpha"], {}, fx.marrowHome, fx.toolRoot));
+      expect(again.outLines).toContain("refresh: 0 project(s) updated, 1 unchanged");
+      expect(await readFile(agentsMdPath, "utf8")).toBe(head + block + tail);
+    });
+  }
+
+  async function attachAlpha() {
+    const alpha = await makeProjectRepo(fx, "alpha", "ignored");
+    await captureLogs(() => attachCommand(alpha, {}, fx.marrowHome, fx.toolRoot));
+    const agentsMdPath = path.join(alpha, "AGENTS.md");
+    const block = (await agentsBlock(fx.toolRoot, "alpha")).trim();
+    const run = (dryRun = false) => captureLogs(() => refreshCommand(["alpha"], { dryRun }, fx.marrowHome, fx.toolRoot));
+    const status = () => agentsBlockStatus(fx.toolRoot, alpha, path.join(alpha, ".agents"), "alpha");
+    return { agentsMdPath, block, run, status };
+  }
+
+  const userNote = "> [!NOTE]\n> Our own tips. See [`.agents/README.md`](.agents/README.md).";
+
+  test("replaces the managed note and leaves a user's linking note above it alone", async () => {
+    const { agentsMdPath, block, run } = await attachAlpha();
+    const head = `# Alpha\n\n${userNote}\n\n`;
+    await writeFile(agentsMdPath, `${head}${block.replace("keep it current", "keep it fresh")}\n`);
+
+    await run();
+    expect(await readFile(agentsMdPath, "utf8")).toBe(`${head}${block}\n`);
+  });
+
+  test("never takes a later or fenced linking note for the managed note", async () => {
+    const { agentsMdPath, block, run, status } = await attachAlpha();
+    const original = `> [!NOTE]\n> Run the tests.\n\n${userNote}\n\n\`\`\`md\n${userNote}\n\`\`\`\n`;
+    await writeFile(agentsMdPath, original);
+
+    expect((await status()).kind).toBe("missing");
+    await run();
+    expect(await readFile(agentsMdPath, "utf8")).toBe(`${block}\n\n${original}`);
+  });
+
+  test("repairs a folded v1 note below another admonition", async () => {
+    const { agentsMdPath, block, run } = await attachAlpha();
+    const head = "> [!NOTE]\n> Run the tests.\n\n";
+    const v1 = "> [!NOTE] > **Agent memory:** Read [`.agents/README.md`](.agents/README.md) first.";
+    await writeFile(agentsMdPath, `${head}${v1}\n`);
+
+    await run();
+    expect(await readFile(agentsMdPath, "utf8")).toBe(`${head}${block}\n`);
+  });
+
+  test("counts a duplicate folded note under review, whichever note comes first", async () => {
+    const { agentsMdPath, block, run } = await attachAlpha();
+    const folded = block.replace("[!NOTE]\n> ", "[!NOTE] > ");
+    const warning = (name: string) => new RegExp(`${name} +1 existing \\.agents reference found`);
+
+    await writeFile(agentsMdPath, `${folded}\n\n${block}\n`);
+    expect((await run(true)).outLines.join("\n")).toMatch(warning("AGENTS.md"));
+
+    // Current note first: the row appears once another file gives marrow something to write.
+    await writeFile(agentsMdPath, `${block}\n\n${folded}\n`);
+    await writeFile(path.join(path.dirname(agentsMdPath), "CLAUDE.md"), `${folded}\n`);
+    const live = (await run()).outLines.join("\n");
+    expect(live).toMatch(warning("AGENTS.md"));
+    expect(live).not.toMatch(warning("CLAUDE.md"));
+    expect(await readFile(agentsMdPath, "utf8")).toBe(`${block}\n\n${folded}\n`);
+  });
+
+  test("writes the note with the line ending of the file or note it replaces", async () => {
+    const { agentsMdPath, block, run } = await attachAlpha();
+    const crlf = block.replaceAll("\n", "\r\n");
+    const stale = block.replace("keep it current", "keep it fresh");
+    const cases = [
+      // Prepend: CRLF file, then an LF file with one stray CRLF.
+      ["# A\r\n\r\nText.\r\n", `${crlf}\r\n\r\n# A\r\n\r\nText.\r\n`],
+      ["# A\r\n\nText.\nMore.\n", `${block}\n\n# A\r\n\nText.\nMore.\n`],
+      // Replace: an LF note in a file with a stray CRLF, and a CRLF note in a mostly LF file.
+      [`${stale}\n\nOne.\r\nTwo.\n`, `${block}\n\nOne.\r\nTwo.\n`],
+      [`${stale.replaceAll("\n", "\r\n")}\r\n\nA\nB\nC\nD\nE\nF\n`, `${crlf}\r\n\nA\nB\nC\nD\nE\nF\n`],
+    ];
+    for (const [before, after] of cases) {
+      await writeFile(agentsMdPath, before);
+      await run();
+      expect(await readFile(agentsMdPath, "utf8")).toBe(after);
+    }
   });
 
   test("--dry-run previews a single named target without writing", async () => {
