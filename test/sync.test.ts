@@ -239,6 +239,45 @@ describe("sync", () => {
       expect(errLines.join("\n")).toContain("alpha: WARN current-state.md is 301 lines (over 300)");
     });
 
+    test("warns when a saved state file crosses the byte limit with a malformed stamp", async () => {
+      const agentsPath = await addProjectWorktree(fx, "alpha");
+      const stamp = "As of 2026-12-10 (`620ddf5` + Dial redesign)\n";
+      const statePath = path.join(agentsPath, "current-state.md");
+      const atLimit = stamp + "x".repeat(32_768 - stamp.length - 1) + "\n";
+      await Bun.write(statePath, atLimit);
+      const exact = await captureLogs(() => syncCommand(["alpha"], {}, fx.marrowHome));
+      expect(exact.errLines.join("\n")).not.toContain("bytes (over");
+
+      await Bun.write(statePath, atLimit + "x\n");
+      const { code, errLines } = await captureLogs(() => syncCommand(["alpha"], {}, fx.marrowHome));
+      expect(errLines.join("\n")).toContain("alpha: WARN current-state.md has a missing or malformed As of stamp");
+      expect(errLines.join("\n")).toContain("alpha: WARN current-state.md is 32770 bytes (over 32768)");
+      expect(code).toBe(0);
+      expect(await dirtyCount(agentsPath)).toBe(0);
+      expect((await git(["rev-parse", "origin/alpha"], agentsPath)).stdout).toBe(
+        (await git(["rev-parse", "HEAD"], agentsPath)).stdout,
+      );
+    });
+
+    test("checks the stamp when the commit concludes a merge, labelled by directory name", async () => {
+      const agentsPath = await addProjectWorktree(fx, "alpha", "alpha-key");
+      await git(["checkout", "-q", "-b", "side"], agentsPath);
+      await Bun.write(path.join(agentsPath, "current-state.md"), "no stamp\n".repeat(301));
+      await git(["add", "-A"], agentsPath);
+      await git(["commit", "-q", "-m", "side"], agentsPath);
+      await git(["checkout", "-q", "alpha-key"], agentsPath);
+      expect((await git(["merge", "--no-ff", "--no-commit", "side"], agentsPath)).code).toBe(0);
+
+      const { code, errLines } = await captureLogs(() => syncCommand(["alpha"], {}, fx.marrowHome));
+      expect(code).toBe(0);
+      expect((await git(["rev-parse", "--verify", "HEAD^2"], agentsPath)).code).toBe(0);
+      expect(errLines).toHaveLength(2);
+      for (const line of errLines) {
+        expect(line).toStartWith("alpha: WARN current-state.md");
+        expect(line).toEndWith("re-run: marrow sync alpha-key");
+      }
+    });
+
     test("stays quiet at 300 lines", async () => {
       const { errLines } = await syncWithLines(300);
       expect(errLines.join("\n")).not.toContain("lines (over 300)");

@@ -180,7 +180,11 @@ home directory and shortened from the left when needed. `KEY` is the stable proj
 identity. `STATUS` combines local changes and sync state. Examples are `clean, synced`,
 `1 uncommitted change, synced`, and `clean, 1 commit to push`. It appends memory signals
 when present: `stale (parent 2 commits past stamp)`, `stale (parent distance from stamp
-unmeasurable)`, `large current-state.md (418 lines)`, or `heavy worktree (5.6M)`, `2 invalid thread records`, or `1 thread record naming a renamed thread by its old phrase` (see [`thread`](#thread)).
+unmeasurable)`, `freshness unknown (missing or malformed As of stamp)`,
+`large current-state.md (418 lines)`, `large current-state.md (40960 bytes)`,
+`large current-state.md (418 lines, 40960 bytes)`, `heavy worktree (5.6M)`,
+`2 invalid thread records`, or `1 thread record naming a renamed thread by its old phrase`
+(see [`thread`](#thread)).
 
 `LAST COMMIT` prints the branch's current commit date and subject. It is shortened so one
 long subject does not dominate the table, but never below a floor that preserves part of
@@ -196,12 +200,15 @@ Staleness compares the first `@<short-sha>` in a `.agents/current-state.md` line
 `As of YYYY-MM-DD (@<short-sha> + <parent commit subject>)` with the parent repo's
 `HEAD`. Text after that first SHA on the same line is ignored. A descendant `HEAD` reports the number
 of commits past the stamp. A stamp that no longer belongs to the parent `HEAD` history
-reports an unmeasurable distance. `@no-HEAD` never reports stale. A parent directory
-that is not a git repository and a missing or malformed stamp stay neutral in `status`;
-[`doctor`](#doctor) owns stamp-conformance warnings.
+reports an unmeasurable distance. `@no-HEAD` never reports stale. If the file exists
+but its stamp is missing or malformed, `status` shows
+`freshness unknown (missing or malformed As of stamp)`. A missing file or a valid
+stamp with no parent Git history stays neutral. [`doctor`](#doctor) checks for a
+missing file and gives the required stamp format.
 
-A `current-state.md` over 300 physical lines reports as large, and a worktree whose
-total content exceeds 5MB reports as heavy. Both are informational signals, not failures.
+A `current-state.md` over 300 physical lines or 32 KiB (32,768 bytes) reports as
+large, with the measurements that exceeded their limits. A worktree whose total
+content exceeds 5MB reports as heavy. Both signals are informational.
 Weight is the recursive size of the worktree directory. `.agents/` is designed for prose
 and the research records around it; a worktree that has grown to hold generated data,
 fixtures, or tooling is worth knowing about, because every byte is pushed on each `sync`
@@ -269,10 +276,10 @@ precision>`. A clean project is skipped — its last commit is untouched. Bare `
 -m "<message>"` (no targets, more than one project dirty) prints one notice line first,
 since the same message is about to land on every dirty project's commit.
 
-After committing a project, `sync` checks whether the commit includes `current-state.md`.
-If it does not, `sync` compares the stamp's commit with the parent repo's `HEAD` (`status` →
-staleness) and prints to stderr, without changing the exit code or blocking the commit or
-push (`sync` is also the backup path):
+After committing a project, `sync` warns on stderr if the commit includes a
+`current-state.md` with a missing or malformed stamp. If the commit leaves the file
+alone and its stamp is valid, `sync` compares the stamp's commit with the parent repo's
+`HEAD` (`status` → staleness):
 
 - Stamp is an ancestor of `HEAD`: `WARN`, naming the project, the number of commits past the
   stamp, and the action — reconcile `current-state.md` against those commits, then update the
@@ -280,15 +287,14 @@ push (`sync` is also the backup path):
 - Stamp is not in the parent's history (rebased, unpulled, another branch): a quieter `note:`
   line, since this is not evidence that work landed unrecorded.
 
-A changeset that includes `current-state.md`, a missing or malformed stamp, `@no-HEAD`, a
-parent that is not a git repo, and a clean project (no commit) stay silent. This catches the
-slip a commit-count threshold misses: memory synced after parent work landed, with the
-resumption record left at older state.
+A changeset that includes `current-state.md` skips the comparison with the parent.
+A valid `@no-HEAD` stamp and a parent without Git history also skip the comparison.
+These messages leave the exit code, commit, and push unaffected.
 
-After committing a project, `sync` also warns on stderr when `current-state.md` is over 300
-physical lines, the same threshold `status` reports as large. The `WARN` names the project and
-its line count, whether or not the commit touched the file. It does not change the exit code
-or block the commit or push. A clean project stays silent.
+After committing a project, `sync` also warns on stderr when `current-state.md` exceeds
+either of the size limits reported by `status`. The `WARN` names the project and each
+measurement that exceeds its limit, whether or not the commit touched the file. It leaves
+the exit code, commit, and push unaffected. A clean project stays silent.
 
 After every target has been processed (regardless of per-project failures), `sync` pushes
 every project branch attached on this machine — `git push origin <branch>...` over the
@@ -667,8 +673,8 @@ marrow doctor [--verbose]
 `doctor` verifies the machinery that preserves memory: the installation, vault,
 worktrees, remotes, and mechanical convention requirements. Unlike `status`, it may use
 the network and refresh `origin/*` refs. It never writes project files, working memory,
-or vault project branches. It checks whether a stamp is well formed, but ordinary
-staleness, file size, and blocked-on-you markers belong only to `status`.
+or vault project branches. It checks whether a stamp is well formed. See `status`
+for freshness, file size, and blocked-on-you signals, and `sync` for write-time warnings.
 
 It writes `checking vault and project worktree health...` as a transient terminal status,
 then runs the fixed checks below in order. `WARN` and `FAIL` lines always print. `OK`

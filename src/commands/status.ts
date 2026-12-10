@@ -2,12 +2,8 @@ import path from "node:path";
 import { aheadBehind, dirtyCount, lastCommit, listProjectWorktrees, vaultDir } from "../git";
 import { clearProgress, countLabel, displayPath, shorten, showProgress } from "../format";
 import { WORKTREE_WEIGHT_KB_THRESHOLD, worktreeWeightKb } from "../layout";
-import {
-  CURRENT_STATE_LINE_THRESHOLD,
-  blockedOnYouLines,
-  parentFreshness,
-  readCurrentState,
-} from "../memory-files";
+import { currentStateOverages, parentFreshness, readCurrentState } from "../current-state";
+import { blockedOnYouLines } from "../memory-files";
 import { unattachedBranches } from "../vault";
 import { threadHealth } from "../thread-graph";
 
@@ -131,9 +127,11 @@ export async function statusCommand(marrowHome: string): Promise<number> {
         signals.push(staleLabel(freshness.commitsPast));
       }
     }
-    if (state && state.lineCount > CURRENT_STATE_LINE_THRESHOLD) {
+    if (state && !state.stamp) signals.push("freshness unknown (missing or malformed As of stamp)");
+    const overages = state ? currentStateOverages(state) : [];
+    if (overages.length > 0) {
       oversizedTotal++;
-      signals.push(`large current-state.md (${state.lineCount} lines)`);
+      signals.push(`large current-state.md (${overages.map(({ size }) => size).join(", ")})`);
     }
     const weightKb = await worktreeWeightKb(wt.path);
     if (weightKb > WORKTREE_WEIGHT_KB_THRESHOLD) {

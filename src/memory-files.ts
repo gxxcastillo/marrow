@@ -6,70 +6,9 @@ import { git, lastCommit } from "./git";
 import { hasThreadFiles } from "./thread-graph";
 import { readLedgerEntry, stripLedger, upsertLedgerEntry } from "./version-ledger";
 
-export const CURRENT_STATE_LINE_THRESHOLD = 300;
 // Keeps the stamp itself scannable as one line; the parent's own commit still names
 // the full subject for anyone who needs it.
 const PARENT_SUBJECT_WIDTH = 72;
-
-export interface CurrentStateStamp {
-  date: string;
-  revision: string;
-}
-
-export interface CurrentStateInfo {
-  content: string;
-  lineCount: number;
-  stamp: CurrentStateStamp | null;
-}
-
-export type ParentFreshness =
-  | { kind: "current" }
-  | { kind: "stale"; commitsPast: number | null }
-  | { kind: "unavailable" };
-
-const CURRENT_STATE_STAMP_RE = /^As of (\d{4}-\d{2}-\d{2}) \([^\r\n]*?@([0-9a-fA-F]+|no-HEAD)(?=[,;)\s])/m;
-
-function validDate(value: string): boolean {
-  const date = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
-}
-
-export function parseCurrentStateStamp(content: string): CurrentStateStamp | null {
-  const match = content.match(CURRENT_STATE_STAMP_RE);
-  if (!match || !validDate(match[1])) return null;
-  return { date: match[1], revision: match[2] };
-}
-
-function physicalLineCount(content: string): number {
-  if (content.length === 0) return 0;
-  const lines = content.split(/\r\n|\r|\n/).length;
-  return /(?:\r\n|\r|\n)$/.test(content) ? lines - 1 : lines;
-}
-
-export async function readCurrentState(agentsPath: string): Promise<CurrentStateInfo | null> {
-  const statePath = path.join(agentsPath, "current-state.md");
-  if (!existsSync(statePath)) return null;
-  const content = await readFile(statePath, "utf8");
-  return { content, lineCount: physicalLineCount(content), stamp: parseCurrentStateStamp(content) };
-}
-
-export async function parentFreshness(parentPath: string, stamp: CurrentStateStamp): Promise<ParentFreshness> {
-  if (stamp.revision === "no-HEAD") return { kind: "current" };
-
-  const inside = await git(["rev-parse", "--is-inside-work-tree"], parentPath);
-  if (inside.code !== 0) return { kind: "unavailable" };
-  const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], parentPath);
-  if (head.code !== 0) return { kind: "unavailable" };
-  const stamped = await git(["rev-parse", "--verify", `${stamp.revision}^{commit}`], parentPath);
-  if (stamped.code !== 0) return { kind: "stale", commitsPast: null };
-  if (stamped.stdout === head.stdout) return { kind: "current" };
-
-  const ancestor = await git(["merge-base", "--is-ancestor", stamped.stdout, head.stdout], parentPath);
-  if (ancestor.code !== 0) return { kind: "stale", commitsPast: null };
-  const count = await git(["rev-list", "--count", `${stamped.stdout}..${head.stdout}`], parentPath);
-  const commitsPast = count.code === 0 && /^\d+$/.test(count.stdout) ? Number(count.stdout) : null;
-  return { kind: "stale", commitsPast };
-}
 
 export async function blockedOnYouLines(agentsPath: string): Promise<string[]> {
   const plansPath = path.join(agentsPath, "plans");

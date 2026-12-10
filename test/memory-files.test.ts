@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { parentFreshness, parseCurrentStateStamp } from "../src/current-state";
 import {
   blockedOnYouLines,
-  parentFreshness,
-  parseCurrentStateStamp,
   persistenceBlockStatus,
   templateVersion,
   withoutPersistenceSection,

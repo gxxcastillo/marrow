@@ -98,6 +98,17 @@ describe("status", () => {
     expect(outLines).toContain("  alpha: Blocked on you: approve the fixture (2026-09-02)");
   });
 
+  test("flags a short file over the byte limit and reports an unreadable stamp", async () => {
+    const agentsPath = await addProjectWorktree(fx, "alpha");
+    const state = "As of 2026-12-10 (`620ddf5` + Dial redesign)\n" + "—".repeat(11_000) + "\n";
+    await Bun.write(path.join(agentsPath, "current-state.md"), state);
+
+    const { outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    expect(outLines[0]).toContain("1 oversized current-state.md");
+    expect(outLines[4]).toContain("freshness unknown (missing or malformed As of stamp)");
+    expect(outLines[4]).toContain(`large current-state.md (${Buffer.byteLength(state)} bytes)`);
+  });
+
   test("keeps clean output unchanged for a fresh stamp with no blocked lines", async () => {
     const projectDir = path.join(fx.projectsRoot, "alpha");
     await mkdir(projectDir, { recursive: true });

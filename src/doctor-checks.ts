@@ -3,7 +3,8 @@ import { needsClaudeRedirect } from "./claude-redirect";
 import { git, type ProjectWorktree } from "./git";
 import { countLabel, displayPath } from "./format";
 import { misplacedPlanFiles, unrecognizedRootFiles } from "./layout";
-import { persistenceBlockStatus, readCurrentState } from "./memory-files";
+import { readCurrentState } from "./current-state";
+import { persistenceBlockStatus } from "./memory-files";
 import { PARENT_INSTRUCTION_FILENAMES, agentsBlockStatus, updateLabel } from "./project";
 import { threadHealth } from "./thread-graph";
 

@@ -120,7 +120,8 @@ marrow/
 │   ├── identity.ts          # stable project identity resolution
 │   ├── layout.ts            # structural .agents/ facts: plan placement, worktree weight
 │   ├── markdown-links.ts    # link destinations in Markdown text, for links
-│   ├── memory-files.ts      # seeding, stamp parsing, and status scans
+│   ├── current-state.ts     # current-state.md: stamp, size limits, parent freshness
+│   ├── memory-files.ts      # seeding, persistence block, and blocked-line scan
 │   ├── project.ts           # parent instruction block: recognition, status, writes
 │   ├── remote.ts            # origin configuration and safety checks
 │   ├── target-resolution.ts # shared target resolution for sync/refresh
