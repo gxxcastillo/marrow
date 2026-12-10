@@ -114,6 +114,8 @@ describe("history", () => {
   });
 
   test("selects a project by --project and writes nothing", async () => {
+    // Auto maintenance runs detached after a commit; its lock file can vanish mid-snapshot.
+    await must(["config", "maintenance.auto", "false"]);
     await commit({ "kept.md": "x\n" });
     await Bun.write(path.join(agents, "kept.md"), "uncommitted\n");
     const snapshot = async () => {
