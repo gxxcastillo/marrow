@@ -344,6 +344,13 @@ skipped with a warning (not a failure); with no project worktrees attached, it i
 as well. Concurrent syncs of the same project serialize on git's own lock. A lock failure
 is reported as an error and makes the command exit `1`. Retrying it is safe.
 
+The push runs after the targets whatever happened to them: an unknown name or a missing
+worktree still exits `1`, and the push still runs and prints `push: ok` when it succeeds.
+Each branch is pushed on its own ref, so when origin rejects one branch the command exits
+`1` without `push: ok` and the other attached branches still land. A branch that exists
+in the vault but was never attached on this machine is not pushed by named or bare `sync`.
+`sync` does not check the remote's visibility.
+
 A target whose worktree directory has been deleted out from under its registration (a
 `missing` worktree, `architecture.md` → Design model) is skipped rather than crashing:
 its branch and history are untouched either way. Naming it as an explicit target is an
@@ -354,7 +361,8 @@ pushing only touches the branch ref, not the worktree directory.
 
 **Exit codes.** `0`: nothing failed. `1`: an unknown or ambiguous project name was given, an
 explicitly named target's worktree directory was missing, the fetch failed, a target needed
-manual reconciliation, a target's `git add`/`git commit` failed, or the push failed.
+manual reconciliation, a target's `git add`/`git commit` failed, or the push failed. The
+push runs even when an earlier target caused the `1`.
 
 ## `attach`
 
@@ -755,7 +763,7 @@ project are summarized as one `OK` line rather than one per project. Output ends
 | `origin` remote is configured on `<MARROW_HOME>/vault.git`                                                                                                                                                                    | WARN if absent                                                                                                                                                          |
 | `origin` is reachable (`git ls-remote origin`; no `--exit-code`, so a reachable remote with zero refs — e.g. before the first `marrow publish` — is not misreported as unreachable) | FAIL if unreachable                                                                                                                                                     |
 | `origin` refs can be refreshed (`git fetch --prune origin`)                                                                                                                                                                   | FAIL if fetch fails                                                                                                                                                     |
-| `origin` visibility is `PRIVATE`, checked via `gh repo view --json visibility` when `gh` is on `PATH`                                                                                                                         | FAIL if a successful `gh` call reports non-`PRIVATE`; WARN (not FAIL) if `gh` is absent or the call itself fails for any other reason (e.g. not a GitHub-hosted remote) |
+| `origin` visibility is `PRIVATE`, checked via `gh repo view --json visibility` when `gh` is on `PATH`                                                                                                                         | FAIL if a successful `gh` call reports non-`PRIVATE`; WARN (not FAIL) if `gh` is absent or the call itself fails for any other reason (e.g. not a GitHub-hosted remote). The check runs `gh repo view` from the vault; a separate push URL (`remote.origin.pushurl`, `pushInsteadOf`) is not examined, so the repository checked can differ from the one pushed to |
 | Each project worktree isn't more than 20 commits ahead of `origin/<branch>`, and has an `origin/<branch>` to compare against at all                                                                                           | WARN only; missing refs may be aggregated with `marrow sync` as the remediation                                                                                         |
 | No tarball under `<MARROW_HOME>/backups/` is older than 30 days                                                                                                                                                               | WARN only, aggregated to one line naming the count and the directory (never one line per tarball — backups are never auto-deleted, so that would only grow)            |
 | `marrow` resolves on `PATH` (`Bun.which("marrow")`)                                                                                                                                                                           | WARN only                                                                                                                                                               |

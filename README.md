@@ -19,7 +19,8 @@ This repo is the CLI tool. The vault is a separate repo under `MARROW_HOME` (def
 - [`gh`](https://cli.github.com) (GitHub CLI) — needed for `marrow publish`, which creates
   the vault's private GitHub remote. `marrow doctor` also uses it, when present, to
   confirm that remote is actually private; without `gh` on `PATH`, doctor still runs, it
-  just WARNs instead of confirming visibility.
+  just WARNs instead of confirming visibility. See "Remotes and visibility" below for
+  what each command checks.
 
 Developed and tested on macOS and Linux. Native Windows is not supported or claimed — WSL
 should work like Linux but is untested.
@@ -179,6 +180,25 @@ marrow starts with only a **local** vault — nothing has been pushed anywhere y
 local-only vault is fully usable for a single machine; `marrow publish <owner>/<repo>`
 is a separate, explicit step for when you want a private GitHub remote (for backup or a
 second machine). Nothing in a first attach requires it.
+
+**Remotes and visibility.** With an `origin` on the vault:
+
+- `marrow sync [name]` commits only the named worktrees. It then pushes every project
+  branch attached on this machine to `origin`. Branches never attached here are not
+  pushed. An unknown name or a missing worktree still exits 1, and the push still runs.
+  If `origin` rejects one branch, `sync` exits 1 and does not print `push: ok`, and the
+  other attached branches still land.
+- `marrow attach` pushes its own branch.
+- With no `origin`, nothing is pushed.
+- `sync` and `attach` do not check visibility. Privacy is checked in three places:
+  `marrow publish` (after its push; the repository is created with `gh repo create
+  --private`), `marrow init --from`, and `marrow doctor`. A public or internal result
+  fails. An unknown result or a missing `gh` is a warning in `init --from` and `doctor`,
+  and a failure in `publish`.
+- The check runs `gh repo view` from the vault. It does not examine a separate push URL
+  (`remote.origin.pushurl` or `pushInsteadOf`), so the repository checked can differ from
+  the one `git push` sends to.
+- Visibility can change after a check. Only `doctor` re-checks, and only when you run it.
 
 Preview before touching a real project. The dry run prints the project changes below
 without writing them:

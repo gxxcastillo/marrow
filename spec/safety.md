@@ -24,6 +24,16 @@ a remote, never pushes, and refuses a remote that a successful visibility check 
 as non-private. Plain `marrow init` creates only the local bare vault and must never
 configure or hydrate a remote.
 
+Visibility is checked at three points: `publish` verifies it after its push, with
+`gh repo create --private` as the guard on the new repository; `init --from` verifies it
+after the fetch; `doctor` verifies it on every run. A `PUBLIC` or `INTERNAL` result fails
+in all three. An unknown result or a missing `gh` is a warning in `init --from` and
+`doctor`, and a failure in `publish`. `sync` and `attach` push without checking
+visibility. The check runs `gh repo view` from the vault. It does not examine a separate
+push URL (`remote.origin.pushurl`, or `url.<base>.pushInsteadOf`), so the repository
+checked can differ from the one `git push` sends to. A vault with no `origin`
+never pushes.
+
 Every push after setup assumes the remote's visibility hasn't changed underneath it.
 `doctor` re-checks the vault's visibility on every run (via `gh repo view --json
 visibility` when `gh` is available) specifically to catch that drift — see `cli.md` →
