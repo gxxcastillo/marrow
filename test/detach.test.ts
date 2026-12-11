@@ -4,10 +4,10 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { attachCommand } from "../src/commands/attach";
 import { detachCommand } from "../src/commands/detach";
-import { git, gitRaw, listProjectWorktrees, vaultDir } from "../src/git";
+import { git, gitRaw, ignoredUntrackedPaths, listProjectWorktrees, vaultDir } from "../src/git";
 import { renderTemplate } from "../src/memory-files";
 import { addProjectWorktree, deleteWorktreeDir, makeFixture, setTestIdentity, type Fixture } from "./fixtures";
-import { captureLogs } from "./helpers";
+import { captureLogs, withEnv } from "./helpers";
 
 describe("detach", () => {
   let fx: Fixture;
@@ -165,6 +165,74 @@ describe("detach", () => {
     expect(errLines.join("\n")).toContain("clean -fd");
 
     expect(await listProjectWorktrees(vaultDir(fx.marrowHome))).toHaveLength(1);
+  });
+
+  // A throwaway global git config whose core.excludesFile ignores `*.secret`. Never reads
+  // or writes the real HOME config.
+  async function globalExcludes(): Promise<Record<string, string>> {
+    const excludes = path.join(fx.root, "global-excludes");
+    const config = path.join(fx.root, "global-gitconfig");
+    await Bun.write(excludes, "*.secret\n");
+    await Bun.write(config, `[core]\n\texcludesFile = ${excludes}\n`);
+    return { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+  }
+
+  for (const dryRun of [false, true]) {
+    test(`--vault-only ${dryRun ? "dry-run " : ""}refuses a file ignored by core.excludesFile`, async () => {
+      const agentsPath = await addProjectWorktree(fx, "alpha");
+      const env = await globalExcludes();
+      const secret = path.join(agentsPath, "weird\nname.secret");
+      await Bun.write(secret, "keep me\n");
+      const tip = (await git(["rev-parse", "HEAD"], agentsPath)).stdout;
+
+      const { code, errLines } = await withEnv(env, () =>
+        captureLogs(() => detachCommand("alpha", { dryRun, vaultOnly: true }, fx.marrowHome)),
+      );
+      expect(code).toBe(1);
+      const err = errLines.join("\n");
+      expect(err).toContain("1 ignored untracked file");
+      expect(err).toContain("weird\\nname.secret");
+      expect(err).toContain("marrow detach alpha");
+
+      expect(await Bun.file(secret).text()).toBe("keep me\n");
+      expect((await git(["rev-parse", "HEAD"], agentsPath)).stdout).toBe(tip);
+      expect((await git(["rev-parse", "refs/heads/alpha"], agentsPath)).stdout).toBe(tip);
+      expect(await listProjectWorktrees(vaultDir(fx.marrowHome))).toHaveLength(1);
+    });
+  }
+
+  // Other git calls in `detach` (worktree discovery) also read the inherited environment, so
+  // the end-to-end command cannot run under GIT_DIR; the check itself is exercised directly.
+  test("the ignored-file check ignores inherited GIT_DIR and GIT_WORK_TREE", async () => {
+    const agentsPath = await addProjectWorktree(fx, "alpha");
+    const other = path.join(fx.root, "other-repo");
+    await Bun.$`git init -q ${other}`.quiet();
+    const env = { ...(await globalExcludes()), GIT_DIR: path.join(other, ".git"), GIT_WORK_TREE: other };
+    const secret = path.join(agentsPath, "note.secret");
+    await Bun.write(secret, "keep me\n");
+
+    const found = await withEnv(env, () => ignoredUntrackedPaths(agentsPath));
+    expect(found).toEqual(["note.secret"]);
+    expect(await Bun.file(secret).text()).toBe("keep me\n");
+  });
+
+  test("--vault-only parks and reattaches when an ignore-matching file is tracked on the branch", async () => {
+    const agentsPath = await addProjectWorktree(fx, "alpha");
+    const projectDir = path.dirname(agentsPath);
+    const env = await globalExcludes();
+    await Bun.write(path.join(agentsPath, "kept.secret"), "tracked\n");
+    await git(["add", "-f", "kept.secret"], agentsPath);
+    await git(["commit", "-q", "-m", "alpha: track ignored-pattern file"], agentsPath);
+
+    const detached = await withEnv(env, () =>
+      captureLogs(() => detachCommand("alpha", { vaultOnly: true }, fx.marrowHome)),
+    );
+    expect(detached.code).toBe(0);
+    expect(existsSync(agentsPath)).toBe(false);
+
+    const attached = await captureLogs(() => attachCommand(projectDir, { id: "alpha" }, fx.marrowHome, fx.toolRoot));
+    expect(attached.code).toBe(0);
+    expect(await Bun.file(path.join(agentsPath, "kept.secret")).text()).toBe("tracked\n");
   });
 
   test("--vault-only preserves the reattach round trip", async () => {

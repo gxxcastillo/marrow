@@ -129,6 +129,15 @@ export async function dirtyCount(cwd: string): Promise<number> {
   return res.stdout.length === 0 ? 0 : res.stdout.split("\n").length;
 }
 
+// Untracked files that an ignore rule (repository, `.gitignore`, or `core.excludesFile`)
+// hides from `git status`. Output is NUL-separated so names are never unquoted or split on
+// newlines. Throws when Git fails, so callers treat an unknown answer as a refusal.
+export async function ignoredUntrackedPaths(cwd: string): Promise<string[]> {
+  const res = await gitIsolated(["--no-optional-locks", "ls-files", "-z", "--others", "--ignored", "--exclude-standard"], cwd);
+  if (res.code !== 0) throw new Error(`git ls-files failed: ${res.stderr}`);
+  return res.stdout.split("\0").filter((p) => p !== "");
+}
+
 // null when there is no origin/<branch> to compare against (never pushed / no origin).
 export async function aheadBehind(cwd: string, branch: string): Promise<{ ahead: number; behind: number } | null> {
   const check = await git(["rev-parse", "--verify", "--quiet", `origin/${branch}`], cwd);

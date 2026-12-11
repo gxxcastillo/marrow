@@ -124,7 +124,9 @@ branch tip. If registration removal fails, it restores the original path and REA
 returning nonzero.
 
 `detach --vault-only` treats the branch as the record. It refuses a dirty worktree before
-removing anything, so every removed file already exists in retained branch history. The
+removing anything. It also refuses ignored untracked files, including those matched by
+`core.excludesFile`, which ordinary `git status` omits, and a failed ignored-file check. Every removed
+file therefore already exists in retained branch history. The
 default deletes no content and `--vault-only` has a complete branch copy, so neither mode
 needs an adoption-style backup tarball.
 

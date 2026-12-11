@@ -680,7 +680,7 @@ The registered worktree's state and the file-disposition flag decide what happen
 | Transition | Command and behavior |
 | --- | --- |
 | Attached → unmanaged, files kept | Bare `detach` removes the marrow persistence block — recognized by its heading and identifying sentence, including an older differently-headed historical form — and the frontmatter version ledger — delimiters included, if nothing else remains in them — from `.agents/README.md`. It commits only that removal from the prior branch tip, releases the worktree registration, removes the `.git` pointer, and leaves `.agents/` on disk as ordinary files. Dirty worktrees are allowed because disk is the record; the uncommitted-change count is reported and unrelated README edits remain only in the retained files. |
-| Attached → branch-only | `detach --vault-only` removes the worktree directory and retains its branch. It refuses a dirty worktree because the branch becomes the only copy. This is reversible parking. Re-running `marrow attach <project-path>` later picks up exactly where it left off. |
+| Attached → branch-only | `detach --vault-only` removes the worktree directory and retains its branch. It refuses a dirty worktree, and a worktree holding ignored untracked files (matched by `.gitignore`, repository excludes, or `core.excludesFile`), because the branch becomes the only copy and cannot hold either. It also refuses when Git cannot answer the ignored-file check. Tracked files that match an ignore rule are on the branch and do not block it. This is reversible parking. Re-running `marrow attach <project-path>` later picks up exactly where it left off. |
 | Directory already missing (`architecture.md` → Design model) | Either form clears the stale registration only with `git worktree remove --force <path>`. There is no directory to keep or remove, so the flag is ignored. |
 
 The default is a one-way exit rather than parking. It leaves an ordinary `.agents/`
@@ -701,8 +701,13 @@ content.
 
 **`--dry-run`.** Prints the full plan for the selected disposition and writes nothing.
 The default previews a dirty worktree successfully and says its changes remain in the
-retained files. `--vault-only --dry-run` still refuses a dirty worktree; dry runs preview
-a plan, not a bypass of that mode's safety boundary.
+retained files. `--vault-only --dry-run` still refuses a dirty worktree or ignored untracked
+files; dry runs preview a plan, not a bypass of that mode's safety boundary.
+
+The ignored-file refusal lists up to 10 paths with the total count and names plain
+`marrow detach <project>` as the recovery option: it keeps the files on disk and retains the
+branch. Moving or deleting the ignored files and retrying also works. Paths are read from
+NUL-separated Git output, so unusual file names are reported exactly.
 
 **Output.** Both modes print the retained branch. The default names the retained file path,
 warns when it began dirty, and lists the parent artifacts left unchanged. `--vault-only`
@@ -710,7 +715,7 @@ prints any unpushed commit count still held on the branch. For an already-missin
 the output notes that nothing was pushed or deleted.
 
 **Exit codes.** `2` (from `marrow` dispatch): missing `<project>` argument. `1`: unknown or
-ambiguous project name, a dirty `--vault-only` refusal, persistence-block commit failure,
+ambiguous project name, a dirty or ignored-files `--vault-only` refusal, persistence-block commit failure,
 or worktree-release failure. `0`: detached cleanly, or the dry-run preview printed.
 
 ## `doctor`

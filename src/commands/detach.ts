@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { countLabel } from "../format";
-import { aheadBehind, dirtyCount, git, gitRaw, listProjectWorktrees, matchWorktrees, vaultDir } from "../git";
+import { aheadBehind, dirtyCount, git, gitRaw, ignoredUntrackedPaths, listProjectWorktrees, matchWorktrees, vaultDir } from "../git";
 import { withoutPersistenceSection } from "../memory-files";
 import { stripLedger } from "../version-ledger";
 
@@ -24,6 +24,27 @@ async function vaultOnlyDetach(
       `marrow detach: ${worktreePath} has ${dirty} uncommitted change(s); refusing --vault-only for a dirty worktree.\n` +
         `  Sync it first: marrow sync ${name}\n` +
         `  Or discard the changes: git -C ${worktreePath} checkout -- . && git -C ${worktreePath} clean -fd`,
+    );
+    return 1;
+  }
+  let ignored: string[];
+  try {
+    ignored = await ignoredUntrackedPaths(worktreePath);
+  } catch (err) {
+    console.error(
+      `marrow detach: could not check ${worktreePath} for ignored files (${err instanceof Error ? err.message : String(err)}); refusing --vault-only.\n` +
+        `  Plain 'marrow detach ${name}' keeps the files on disk and retains the branch.`,
+    );
+    return 1;
+  }
+  if (ignored.length > 0) {
+    const shown = ignored.slice(0, 10).map((p) => `    ${JSON.stringify(p)}`);
+    const more = ignored.length > shown.length ? [`    ... and ${ignored.length - shown.length} more`] : [];
+    console.error(
+      `marrow detach: ${worktreePath} has ${countLabel(ignored.length, "ignored untracked file")} that the branch does not hold; refusing --vault-only.\n` +
+        [...shown, ...more].join("\n") +
+        `\n  Plain 'marrow detach ${name}' keeps the files on disk and retains the branch.\n` +
+        `  Or move or delete the ignored files, then retry.`,
     );
     return 1;
   }
