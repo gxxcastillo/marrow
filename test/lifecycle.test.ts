@@ -420,4 +420,96 @@ describe("install -> update -> uninstall lifecycle", () => {
     expect(uninstalled.stdout).toContain(`vault left in place at ${marrowHome}`);
     expect(existsSync(vault)).toBe(true);
   });
+
+  describe("uninstall deletion boundary", () => {
+    async function installed(): Promise<{ checkout: string; link: string }> {
+      const res = await withFixtureEnv(fakeHome, {}, () => run("bash", [BIN_INSTALL], root));
+      expect(res.code).toBe(0);
+      return {
+        checkout: path.join(fakeHome, ".local", "share", "marrow"),
+        link: path.join(fakeHome, ".local", "bin", "marrow"),
+      };
+    }
+
+    async function expectRefusal(vaultEnv: string, sentinel: string, checkout: string, link: string): Promise<void> {
+      const out = await withFixtureEnv(fakeHome, { MARROW_HOME: vaultEnv }, () => run("bash", [BIN_UNINSTALL], root));
+      expect(out.code).not.toBe(0);
+      expect(out.stderr).toContain("refusing");
+      expect(out.stderr).toContain("MARROW_HOME");
+      expect(existsSync(link)).toBe(true);
+      expect(existsSync(path.join(checkout, ".git"))).toBe(true);
+      expect(existsSync(sentinel)).toBe(true);
+    }
+
+    test("refuses a vault at the checkout root", async () => {
+      const { checkout, link } = await installed();
+      const sentinel = path.join(checkout, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      await expectRefusal(checkout, sentinel, checkout, link);
+    });
+
+    test("refuses a vault below the checkout, existing or not yet created", async () => {
+      const { checkout, link } = await installed();
+      const below = path.join(checkout, "data", "vault");
+      await mkdir(below, { recursive: true });
+      const sentinel = path.join(below, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      await expectRefusal(below, sentinel, checkout, link);
+      // Not yet created: nearest existing ancestor is inside the checkout.
+      await expectRefusal(path.join(checkout, "future", "vault"), sentinel, checkout, link);
+    });
+
+    test("refuses a vault reached through a symlink into the checkout", async () => {
+      const { checkout, link } = await installed();
+      const sentinel = path.join(checkout, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      const alias = path.join(root, "alias");
+      await run("ln", ["-s", checkout, alias], root);
+      await expectRefusal(alias, sentinel, checkout, link);
+      await expectRefusal(path.join(alias, "not-yet"), sentinel, checkout, link);
+    });
+
+    test("refuses a vault written with .. components that lands inside the checkout", async () => {
+      const { checkout, link } = await installed();
+      const sentinel = path.join(checkout, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      await mkdir(path.join(root, "elsewhere"), { recursive: true });
+      await expectRefusal(`${root}/elsewhere/../home/.local/share/marrow/./`, sentinel, checkout, link);
+    });
+
+    test("refuses when the boundary cannot be checked (.. past a missing directory)", async () => {
+      const { checkout, link } = await installed();
+      const sentinel = path.join(checkout, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      await expectRefusal(`${root}/missing/../home`, sentinel, checkout, link);
+    });
+
+    test("refuses a relative vault inside the checkout even when CDPATH is set", async () => {
+      const { checkout, link } = await installed();
+      const sentinel = path.join(checkout, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      const parent = path.dirname(checkout);
+      const out = await withFixtureEnv(fakeHome, { MARROW_HOME: "marrow/data", CDPATH: parent }, () =>
+        run("bash", [BIN_UNINSTALL], parent),
+      );
+      expect(out.code).not.toBe(0);
+      expect(out.stderr).toContain("refusing");
+      expect(existsSync(link)).toBe(true);
+      expect(existsSync(path.join(checkout, ".git"))).toBe(true);
+      expect(existsSync(sentinel)).toBe(true);
+    });
+
+    test("an external vault sharing the checkout's name prefix survives uninstall", async () => {
+      const { checkout, link } = await installed();
+      const vault = `${checkout}-vault`;
+      await mkdir(vault, { recursive: true });
+      const sentinel = path.join(vault, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      const out = await withFixtureEnv(fakeHome, { MARROW_HOME: vault }, () => run("bash", [BIN_UNINSTALL], root));
+      expect(out.code).toBe(0);
+      expect(existsSync(checkout)).toBe(false);
+      expect(existsSync(link)).toBe(false);
+      expect(existsSync(sentinel)).toBe(true);
+    });
+  });
 });

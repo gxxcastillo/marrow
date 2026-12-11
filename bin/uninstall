@@ -2,14 +2,67 @@
 # Reverses install: removes the managed tool checkout (~/.local/share/marrow) and its
 # ~/.local/bin/marrow symlink, but only when they still point at a checkout this script
 # recognizes as its own. Never touches the vault (MARROW_HOME, default ~/.marrow) — that
-# holds real project data; remove it by hand if you actually want it gone.
+# holds real project data; remove it by hand if you actually want it gone. Refuses, before
+# removing anything, when the vault is at or below the checkout it would delete.
 set -euo pipefail
+
+# A user CDPATH makes `cd` search elsewhere and print the directory it chose.
+unset CDPATH
 
 repo_url="https://github.com/gxxcastillo/marrow.git"
 clone_dir="$HOME/.local/share/marrow"
 link="$HOME/.local/bin/marrow"
 
 removed_something=0
+vault_home="${MARROW_HOME:-$HOME/.marrow}"
+
+# Prints the physical path of $1 (symlinks resolved) even when it does not exist yet:
+# the nearest existing ancestor is resolved with `cd -P` and the rest is re-appended.
+# Fails when that cannot be done safely (dangling symlink, or `..` past a missing part).
+physical_path() {
+  local cur="$1" rem="" base resolved
+  [ -n "$cur" ] || return 1
+  while [ "${#cur}" -gt 1 ] && [ "${cur%/}" != "$cur" ]; do cur="${cur%/}"; done
+  # A relative path is judged against the current directory.
+  case "$cur" in /*) ;; *) cur="$PWD/$cur" ;; esac
+  while [ ! -d "$cur" ]; do
+    [ -L "$cur" ] && return 1
+    base="${cur##*/}"
+    case "$base" in
+      ..) return 1 ;;
+      .) ;;
+      *) rem="/$base$rem" ;;
+    esac
+    case "$cur" in
+      */*) cur="${cur%/*}"; [ -n "$cur" ] || cur="/" ;;
+      *) cur="." ;;
+    esac
+  done
+  resolved="$(cd -P -- "$cur" >/dev/null 2>&1 && pwd -P)" || return 1
+  [ "$resolved" = "/" ] && resolved=""
+  printf '%s%s\n' "$resolved" "$rem"
+}
+
+managed_checkout=0
+if [ -d "$clone_dir/.git" ] && \
+   [ "$(git -C "$clone_dir" remote get-url origin 2>/dev/null)" = "$repo_url" ]; then
+  managed_checkout=1
+  # The checkout is deleted below, so the vault must not live at or inside it.
+  checkout_phys="$(physical_path "$clone_dir")" || checkout_phys=""
+  vault_phys="$(physical_path "$vault_home")" || vault_phys=""
+  if [ -z "$checkout_phys" ] || [ -z "$vault_phys" ]; then
+    echo "uninstall: refusing: cannot tell whether the vault at $vault_home is inside $clone_dir; nothing was removed" >&2
+    echo "uninstall: set MARROW_HOME to a path outside $clone_dir (a plain existing directory path), then rerun" >&2
+    exit 1
+  fi
+  if [ "$vault_phys" = "$checkout_phys" ] || [ "${vault_phys#"$checkout_phys"/}" != "$vault_phys" ]; then
+    echo "uninstall: refusing: the vault at $vault_home ($vault_phys) is inside the checkout $clone_dir; removing the checkout would delete it. Nothing was removed." >&2
+    echo "uninstall: keep the vault accessible, then rerun:" >&2
+    echo "  mv '$vault_phys' <path outside $checkout_phys>   # move the vault out" >&2
+    echo "  export MARROW_HOME=<that path>                   # and point MARROW_HOME at it" >&2
+    exit 1
+  fi
+fi
 
 # bin/setup resolves symlinks in its own location (`cd -P`) before writing
 # $link's target, so if any ancestor of $clone_dir (e.g. $HOME itself, under
@@ -18,7 +71,7 @@ removed_something=0
 # (and cleans up) a symlink it created.
 resolved_clone_dir="$clone_dir"
 if [ -d "$clone_dir" ]; then
-  resolved_clone_dir="$(cd -P "$clone_dir" && pwd)"
+  resolved_clone_dir="$(cd -P -- "$clone_dir" >/dev/null && pwd)"
 fi
 
 if [ -L "$link" ] && { [ "$(readlink "$link")" = "$clone_dir/bin/marrow" ] || [ "$(readlink "$link")" = "$resolved_clone_dir/bin/marrow" ]; }; then
@@ -29,8 +82,7 @@ elif [ -e "$link" ] || [ -L "$link" ]; then
   echo "uninstall: leaving $link alone (does not point at a checkout managed by install)" >&2
 fi
 
-if [ -d "$clone_dir/.git" ] && \
-   [ "$(git -C "$clone_dir" remote get-url origin 2>/dev/null)" = "$repo_url" ]; then
+if [ "$managed_checkout" -eq 1 ]; then
   rm -rf "$clone_dir"
   echo "uninstall: removed $clone_dir"
   removed_something=1
@@ -42,7 +94,6 @@ if [ "$removed_something" -eq 0 ]; then
   echo "uninstall: nothing to remove — marrow was not installed via install"
 fi
 
-vault_home="${MARROW_HOME:-$HOME/.marrow}"
 vault_repo="$vault_home/vault.git"
 if [ -d "$vault_repo" ]; then
   attached=""

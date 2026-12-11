@@ -35,8 +35,10 @@ Clones the tool to `~/.local/share/marrow`, then symlinks `bin/marrow` onto
 re-run — it updates the existing clone in place, reporting `already up to date` or
 exactly what changed. `bin/uninstall` reverses it: removes the clone and its
 `~/.local/bin/marrow` symlink, but leaves the vault (your project data, under
-`MARROW_HOME`) untouched. The tool checkout and the vault intentionally live on separate
-deletion boundaries — one is disposable, the other is not (`spec/architecture.md` → "Two
+`MARROW_HOME`) untouched. `bin/uninstall` refuses, and removes nothing, when the vault is
+at or inside the clone (compared by physical path, so symlinks and `..` count). Move the
+vault outside, or set `MARROW_HOME` to a path outside, then rerun. The tool checkout and the vault
+intentionally live on separate deletion boundaries — one is disposable, the other is not (`spec/architecture.md` → "Two
 repos: tool and vault").
 
 Confirm the install:
@@ -237,7 +239,8 @@ marrow detach <project> --vault-only
 ```
 
 That mode refuses uncommitted changes and preserves the reattach round trip. `bin/uninstall`
-removes the managed tool checkout and PATH symlink, but never removes the vault.
+removes the managed tool checkout and PATH symlink, but never removes the vault. It refuses
+to run, removing nothing, if the vault is at or inside the checkout.
 
 Full command reference, including multi-machine and remote setup: `spec/cli.md`. Design:
 `spec/architecture.md`. Safety guarantees: `spec/safety.md`. Working-memory convention:
