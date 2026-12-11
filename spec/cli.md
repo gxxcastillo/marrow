@@ -490,8 +490,8 @@ Code actually resolves (a plain markdown link does not) — and prints `Claude C
 compatibility:` followed by `CLAUDE.md                 redirect to AGENTS.md added`. A
 `CLAUDE.md` that already exists is never modified, however it does or doesn't redirect:
 only a fully missing file is created. `--dry-run` prints `would add redirect to AGENTS.md`
-without writing; because it never creates the AGENTS.md this check depends on, `--dry-run`
-does not preview the redirect for a project that starts with neither file.
+without writing. For a project that starts with neither file, `--dry-run` also previews the
+redirect, because the note would create `AGENTS.md` first.
 
 **Parent agent memory config (successful and dry-run paths).** After any successful attach
 mode, including a no-op result for a project marrow already manages, `attach` disables

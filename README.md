@@ -158,8 +158,7 @@ is a separate, explicit step for when you want a private GitHub remote (for back
 second machine). Nothing in a first attach requires it.
 
 Preview before touching a real project. The dry run prints the project changes below
-without writing them, except that it does not preview the `CLAUDE.md` redirect for a
-project that has neither `AGENTS.md` nor `CLAUDE.md`:
+without writing them:
 
 ```
 marrow attach /path/to/project --dry-run

@@ -22,8 +22,15 @@ export function needsClaudeRedirect(projectDir: string): boolean {
   return existsSync(agents) && !existsSync(claude);
 }
 
+function willCreateAgentsFile(projectDir: string): boolean {
+  const { agents, claude } = redirectPaths(projectDir);
+  return !existsSync(agents) && !existsSync(claude);
+}
+
 export async function ensureClaudeRedirect(toolRoot: string, projectDir: string, dryRun: boolean): Promise<boolean> {
-  if (!needsClaudeRedirect(projectDir)) return false;
+  // The note goes to AGENTS.md when neither file exists (see `agentsBlockTarget`), so a
+  // dry run, which has not created it yet, treats that case as eligible too.
+  if (!needsClaudeRedirect(projectDir) && !(dryRun && willCreateAgentsFile(projectDir))) return false;
 
   console.log("");
   console.log("Claude Code compatibility:");

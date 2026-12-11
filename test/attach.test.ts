@@ -272,6 +272,46 @@ describe("attach", () => {
       expect(existsSync(path.join(projectDir, "CLAUDE.md"))).toBe(false);
     });
 
+    test("--dry-run lists exactly the parent files a live attach creates when neither instruction file exists", async () => {
+      const dryDir = await makeProjectRepo(fx, "neither-dry", "ignored");
+      const liveDir = await makeProjectRepo(fx, "neither-live", "ignored");
+      const parentFiles = async (dir: string) =>
+        (await readdir(dir)).filter((f) => f === "AGENTS.md" || f === "CLAUDE.md").sort();
+      const branchOf = async (dir: string) => (await git(["rev-parse", "--abbrev-ref", "HEAD"], dir)).stdout;
+      const branchBefore = await branchOf(dryDir);
+      expect(await parentFiles(dryDir)).toEqual([]);
+
+      const dry = await captureLogs(() => attachCommand(dryDir, { dryRun: true }, fx.marrowHome, fx.toolRoot));
+      expect(dry.code).toBe(0);
+      const dryOut = dry.outLines.join("\n");
+      expect(await parentFiles(dryDir)).toEqual([]);
+      expect(await branchOf(dryDir)).toBe(branchBefore);
+
+      const live = await captureLogs(() => attachCommand(liveDir, {}, fx.marrowHome, fx.toolRoot));
+      expect(live.code).toBe(0);
+      const created = await parentFiles(liveDir);
+      expect(created).toEqual(["AGENTS.md", "CLAUDE.md"]);
+      const named = ["AGENTS.md", "CLAUDE.md"].filter((f) =>
+        dry.outLines.some((line) => line.trimStart().startsWith(f) && line.includes("would")),
+      );
+      expect(named).toEqual(created);
+      expect(dryOut).toContain("would add redirect to AGENTS.md");
+    });
+
+    test("--dry-run does not preview a redirect when only CLAUDE.md exists or CLAUDE.md is present", async () => {
+      const projectDir = await makeProjectRepo(fx, "only-claude-dry", "ignored");
+      await Bun.write(path.join(projectDir, "CLAUDE.md"), "custom instructions\n");
+
+      const { code, outLines } = await captureLogs(() =>
+        attachCommand(projectDir, { dryRun: true }, fx.marrowHome, fx.toolRoot),
+      );
+
+      expect(code).toBe(0);
+      expect(outLines.join("\n")).not.toContain("redirect");
+      expect(existsSync(path.join(projectDir, "AGENTS.md"))).toBe(false);
+      expect(await readFile(path.join(projectDir, "CLAUDE.md"), "utf8")).toBe("custom instructions\n");
+    });
+
     test("live attach never modifies an existing CLAUDE.md", async () => {
       const projectDir = await makeProjectRepo(fx, "has-claude", "ignored");
       await Bun.write(path.join(projectDir, "AGENTS.md"), "Read .agents/README.md first.\n");

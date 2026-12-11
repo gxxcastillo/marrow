@@ -77,5 +77,31 @@ describe("claude-redirect", () => {
       expect(outLines.join("\n")).toContain("would add redirect to AGENTS.md");
       expect(existsSync(path.join(projectDir, "CLAUDE.md"))).toBe(false);
     });
+
+    test("--dry-run previews when neither file exists, since the note will create AGENTS.md", async () => {
+      const { outLines } = await captureLogs(async () => {
+        await ensureClaudeRedirect(fx.toolRoot, projectDir, true);
+        return 0;
+      });
+
+      expect(outLines.join("\n")).toContain("would add redirect to AGENTS.md");
+      expect(existsSync(path.join(projectDir, "CLAUDE.md"))).toBe(false);
+      expect(existsSync(path.join(projectDir, "AGENTS.md"))).toBe(false);
+    });
+
+    test("--dry-run is silent when only CLAUDE.md exists", async () => {
+      await writeFile(path.join(projectDir, "CLAUDE.md"), "mine\n");
+      const { outLines } = await captureLogs(async () => {
+        await ensureClaudeRedirect(fx.toolRoot, projectDir, true);
+        return 0;
+      });
+
+      expect(outLines.join("\n")).not.toContain("redirect");
+    });
+
+    test("live run with neither file does nothing", async () => {
+      expect(await ensureClaudeRedirect(fx.toolRoot, projectDir, false)).toBe(false);
+      expect(existsSync(path.join(projectDir, "CLAUDE.md"))).toBe(false);
+    });
   });
 });
