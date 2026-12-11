@@ -55,7 +55,32 @@ if [ -d "$clone_dir/.git" ] && \
     echo "uninstall: set MARROW_HOME to a path outside $clone_dir (a plain existing directory path), then rerun" >&2
     exit 1
   fi
-  if [ "$vault_phys" = "$checkout_phys" ] || [ "${vault_phys#"$checkout_phys"/}" != "$vault_phys" ]; then
+  # Same-directory test by device+inode: catches case-variant spellings on
+  # case-insensitive filesystems and a vault.git symlinked into the checkout.
+  inside_checkout=0
+  vault_repo_phys=""
+  if [ -e "$vault_home/vault.git" ]; then
+    vault_repo_phys="$(physical_path "$vault_home/vault.git")" || vault_repo_phys=""
+    if [ -z "$vault_repo_phys" ]; then
+      echo "uninstall: refusing: cannot resolve $vault_home/vault.git; nothing was removed" >&2
+      echo "uninstall: set MARROW_HOME to a path outside $clone_dir (a plain existing directory path), then rerun" >&2
+      exit 1
+    fi
+  fi
+  for probe in "$vault_phys" "$vault_repo_phys"; do
+    [ -n "$probe" ] || continue
+    while :; do
+      if [ -d "$probe" ] && [ "$probe" -ef "$clone_dir" ]; then inside_checkout=1; break; fi
+      case "$probe" in
+        */*) probe="${probe%/*}"; [ -n "$probe" ] || probe="/" ;;
+        *) break ;;
+      esac
+      [ "$probe" = "/" ] && { [ "$probe" -ef "$clone_dir" ] && inside_checkout=1; break; }
+    done
+    [ "$inside_checkout" -eq 1 ] && break
+  done
+  if [ "$inside_checkout" -eq 1 ] || [ "$vault_phys" = "$checkout_phys" ] || [ "${vault_phys#"$checkout_phys"/}" != "$vault_phys" ] || \
+     { [ -n "$vault_repo_phys" ] && [ "${vault_repo_phys#"$checkout_phys"/}" != "$vault_repo_phys" ]; }; then
     echo "uninstall: refusing: the vault at $vault_home ($vault_phys) is inside the checkout $clone_dir; removing the checkout would delete it. Nothing was removed." >&2
     echo "uninstall: keep the vault accessible, then rerun:" >&2
     echo "  mv '$vault_phys' <path outside $checkout_phys>   # move the vault out" >&2

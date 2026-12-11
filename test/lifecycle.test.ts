@@ -294,7 +294,7 @@ describe("install -> update -> uninstall lifecycle", () => {
     const identity = await readmeBlocks("Git identity", 1);
     const trial = await readmeBlocks("Five-minute local trial", 1);
 
-    // Without an identity the README's own attach fails before changing anything. The scratch
+    // Without an identity the identity-section attach fails before changing anything. The scratch
     // dir is removed on exit, and nothing else is left under TMPDIR.
     const refused = await sh(
       'refused="$(mktemp -d "$TMPDIR/refused.XXXXXX")"; trap \'rm -rf "$refused"\' EXIT\n' +
@@ -306,10 +306,26 @@ describe("install -> update -> uninstall lifecycle", () => {
     expect(identity.blocks[0]).toContain("config user.name");
     expect(await readdir(tmpBase)).toEqual([]);
 
-    // The README's identity commands fix it. The trial then runs as written, with two probes
-    // inserted: one reports the project path, one lists the project dir right after the
-    // dry run (the README says the dry run writes nothing there).
+    // The caller already uses marrow: MARROW_HOME is set, the vault has an identity and an
+    // origin (a disposable local bare repo), and one project branch is pushed to it.
+    expect((await sh("marrow init")).code).toBe(0);
     expect((await sh(identity.blocks[0])).code).toBe(0);
+    const callerOrigin = path.join(root, "caller-origin.git");
+    await mkdir(callerOrigin);
+    await run("git", ["init", "-q", "--bare"], callerOrigin);
+    const callerVault = path.join(marrowHome, "vault.git");
+    await git(["remote", "add", "origin", callerOrigin], callerVault);
+    const callerProject = path.join(root, "caller-project");
+    await mkdir(callerProject);
+    expect((await sh(`marrow attach "${callerProject}" --id caller-project`)).code).toBe(0);
+    const refsOf = async (repo: string) => (await git(["for-each-ref", "--format=%(refname) %(objectname)"], repo)).stdout;
+    const originRefsBefore = await refsOf(callerOrigin);
+    const vaultRefsBefore = await refsOf(callerVault);
+    expect(originRefsBefore).toContain("caller-project");
+
+    // The README trial runs as written, with probes inserted: the project path, and a listing
+    // of the project dir right after the dry run (the README says the dry run writes nothing
+    // there). After the whole block the caller's MARROW_HOME and cwd are reported.
     const script = trial.blocks[0].split("\n");
     const after = (needle: string, insert: string) => {
       const hits = script.flatMap((l, i) => (l.includes(needle) ? [i] : []));
@@ -318,23 +334,36 @@ describe("install -> update -> uninstall lifecycle", () => {
     };
     after('trial="$base/marrow-first-try"', 'echo "@@trial=$trial"');
     after("--id marrow-first-try --dry-run", 'echo "@@dry-run-end"; ls -A "$trial" > "$base/after-dry-run.txt"');
+    script.push('echo "@@home=$MARROW_HOME"; echo "@@cwd=$PWD"; echo "@@base=$base"');
     const ran = await sh(script.join("\n"));
     expect(ran.code).toBe(0);
-    const stdout = ran.stdout.replace(/^@@.*\n/gm, "");
+    const stdout = ran.stdout.replace(/^@@.*(\n|$)/gm, "");
     const project = /^@@trial=(.+)$/m.exec(ran.stdout)?.[1] ?? "";
     expect(path.dirname(path.dirname(project))).toBe(await realpath(tmpBase));
     expect(path.basename(project)).toBe("marrow-first-try");
 
-    // The dry run printed its plan and created nothing in the project dir. The one documented
-    // exception is a preview gap, not a write: no CLAUDE.md redirect line is shown.
-    expect(await readFile(path.join(path.dirname(project), "after-dry-run.txt"), "utf8")).toBe("");
+    // The caller's environment, cwd, origin and vault are untouched.
+    expect(/^@@home=(.*)$/m.exec(ran.stdout)?.[1]).toBe(marrowHome);
+    expect(/^@@cwd=(.*)$/m.exec(ran.stdout)?.[1]).toBe(await realpath(root));
+    expect(await refsOf(callerOrigin)).toBe(originRefsBefore);
+    expect(await refsOf(callerVault)).toBe(vaultRefsBefore);
+    expect((await git(["branch", "--list", "marrow-first-try"], callerVault)).stdout).toBe("");
+
+    // The trial's vault is under the trial base, local-only, and keeps the branch after detach.
+    const trialBase = path.dirname(project);
+    const trialVault = path.join(trialBase, "vault", "vault.git");
+    expect((await git(["remote"], trialVault)).stdout).toBe("");
+    expect((await git(["log", "--format=%s", "marrow-first-try"], trialVault)).stdout).toContain("marrow-first-try: trial: first note");
+    expect(trial.text).toContain('git --git-dir "$base/vault/vault.git" log');
+    expect(trial.text).toContain('rm -rf "$base"');
+
+    // The dry run printed its plan and created nothing in the project dir; it previews the
+    // CLAUDE.md redirect.
+    expect(await readFile(path.join(trialBase, "after-dry-run.txt"), "utf8")).toBe("");
     const dryRunOut = ran.stdout.slice(0, ran.stdout.indexOf("@@dry-run-end"));
     expect(`${dryRunOut}\n${ran.stderr}`).toContain("would attach marrow-first-try to marrow");
-    expect(dryRunOut).not.toContain("CLAUDE.md");
+    expect(dryRunOut).toContain("would add redirect to AGENTS.md");
     expect(trial.text).toContain("without writing");
-    expect((await readmeBlocks("First attach", 2)).text.replace(/\s+/g, " ")).toContain(
-      "except that it does not preview the `CLAUDE.md` redirect for a project that has neither `AGENTS.md` nor `CLAUDE.md`",
-    );
     const out = `${stdout}\n${ran.stderr}`;
 
     // Strings the README quotes must appear in the actual output; wrapping in the README
@@ -359,19 +388,22 @@ describe("install -> update -> uninstall lifecycle", () => {
 
     // The final two commands: README.md and current-state.md (no .git pointer), then the note.
     // `ls -A` ordering depends on the locale, so the two names are sorted.
+    // The trial vault's branch log follows (4 subjects, documented in the README).
     const lines = stdout.trimEnd().split("\n");
-    expect(lines.slice(-3, -1).sort()).toEqual(["README.md", "current-state.md"]);
-    expect(lines.at(-1)).toBe("- first trial note");
+    expect(lines.at(-1)).toBe("marrow-first-try: init via marrow attach");
+    expect(lines.slice(-7, -5).sort()).toEqual(["README.md", "current-state.md"]);
+    expect(lines.at(-5)).toBe("- first trial note");
+    expect(lines.slice(-4, -1)).toEqual([
+      "marrow-first-try: detach from marrow",
+      "marrow-first-try: trial: first note",
+      "marrow-first-try: record marrow .agents note version",
+    ]);
 
     expect(existsSync(path.join(project, ".agents", ".git"))).toBe(false);
     expect(await readFile(path.join(project, ".agents", "current-state.md"), "utf8")).toContain("(@no-HEAD + no commits yet)");
     for (const name of [".gitignore", "AGENTS.md", "CLAUDE.md", ".codex/config.toml", ".claude/settings.json"]) {
       expect(existsSync(path.join(project, name))).toBe(true);
     }
-    const vault = path.join(marrowHome, "vault.git");
-    expect((await git(["remote"], vault)).stdout).toBe("");
-    const subjects = (await git(["log", "--format=%s", "marrow-first-try"], vault)).stdout;
-    expect(subjects).toContain("marrow-first-try: trial: first note");
   });
 
   test("validates physical paths when the temporary home is reached through a symlink", async () => {
@@ -497,6 +529,31 @@ describe("install -> update -> uninstall lifecycle", () => {
       expect(existsSync(link)).toBe(true);
       expect(existsSync(path.join(checkout, ".git"))).toBe(true);
       expect(existsSync(sentinel)).toBe(true);
+    });
+
+    test("refuses a vault whose vault.git is a symlink into the checkout", async () => {
+      const { checkout, link } = await installed();
+      const inner = path.join(checkout, "data", "vault.git");
+      await mkdir(inner, { recursive: true });
+      const sentinel = path.join(inner, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      const home = path.join(root, "outer-vault");
+      await mkdir(home, { recursive: true });
+      await run("ln", ["-s", inner, path.join(home, "vault.git")], root);
+      await expectRefusal(home, sentinel, checkout, link);
+    });
+
+    test("refuses a case-variant spelling of the checkout where the filesystem is case-insensitive", async () => {
+      const { checkout, link } = await installed();
+      const probe = path.join(root, "CaseProbe");
+      await mkdir(probe, { recursive: true });
+      if (!existsSync(path.join(root, "caseprobe"))) return; // case-sensitive filesystem: nothing to check
+      const sentinel = path.join(checkout, "sentinel");
+      await writeFile(sentinel, "keep\n");
+      const variant = checkout.replace(`${path.sep}marrow`, `${path.sep}MARROW`);
+      expect(variant).not.toBe(checkout);
+      await expectRefusal(variant, sentinel, checkout, link);
+      await expectRefusal(path.join(variant, "future", "vault"), sentinel, checkout, link);
     });
 
     test("an external vault sharing the checkout's name prefix survives uninstall", async () => {

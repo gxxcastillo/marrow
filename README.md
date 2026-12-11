@@ -98,26 +98,41 @@ the identity as above, run `marrow sync <id>` to commit them, then re-run the or
 
 ### Five-minute local trial
 
-This walkthrough attaches a scratch directory to the local vault, edits it, syncs, and
-detaches. It uses no existing project and no GitHub remote. It needs the
-[git identity](#git-identity) above and the project id `marrow-first-try`, which must not
-be attached already.
+This walkthrough attaches a scratch directory to a new trial vault, edits it, syncs, and
+detaches. It uses no existing project and no GitHub remote. It is safe to copy from a shell
+that already uses marrow. The scratch directory and the trial vault live under one fresh
+temporary directory, `$base`. `MARROW_HOME` and the git identity are set only inside the
+parenthesized subshell, so your environment, your vault, its `origin` and your global git
+config are not changed. It needs the project id `marrow-first-try`, which is free
+in the trial vault.
 
 ```
 base="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/marrow-trial.XXXXXX")" && pwd -P)"
 trial="$base/marrow-first-try"
-mkdir "$trial" && cd "$trial"
+mkdir "$trial"
 
-marrow attach "$trial" --id marrow-first-try --dry-run
-marrow attach "$trial" --id marrow-first-try
-echo "- first trial note" >> "$trial/.agents/current-state.md"
-marrow status
-marrow sync marrow-first-try -m "trial: first note"
-marrow doctor
-marrow detach marrow-first-try
-ls -A "$trial/.agents"
-tail -n 1 "$trial/.agents/current-state.md"
+(
+  export MARROW_HOME="$base/vault"
+  export GIT_AUTHOR_NAME="Marrow Trial" GIT_AUTHOR_EMAIL="trial@example.invalid"
+  export GIT_COMMITTER_NAME="Marrow Trial" GIT_COMMITTER_EMAIL="trial@example.invalid"
+  cd "$trial"
+  marrow init
+  marrow attach "$trial" --id marrow-first-try --dry-run
+  marrow attach "$trial" --id marrow-first-try
+  echo "- first trial note" >> "$trial/.agents/current-state.md"
+  marrow status
+  marrow sync marrow-first-try -m "trial: first note"
+  marrow doctor
+  marrow detach marrow-first-try
+  ls -A "$trial/.agents"
+  tail -n 1 "$trial/.agents/current-state.md"
+)
+
+git --git-dir "$base/vault/vault.git" log --format=%s marrow-first-try
 ```
+
+Afterwards, delete the whole trial with `rm -rf "$base"`. Keep `$base` set until then, or
+run `rm -rf` on the path it printed.
 
 What to expect:
 
@@ -125,10 +140,15 @@ What to expect:
   which git registers as `/private/var/...`. An attach given the `/var` spelling succeeds,
   but a retry with that spelling prints `<id> is already attached at /private/var/...`.
   The physical spelling prints `already managed by marrow` instead.
-- The dry run lists what a live run would write, then exits without writing. The live run
-  creates `.agents/` on the new vault branch `marrow-first-try`. It also writes
-  `.gitignore`, `AGENTS.md`, `CLAUDE.md`, `.codex/config.toml` and `.claude/settings.json`
-  in the trial directory, as described under [First attach](#first-attach).
+- `marrow init` creates the trial vault at `$base/vault/vault.git`. It is a bare git
+  repository with no remote. The identity variables apply only inside the subshell.
+- The dry run lists what a live run would write, then exits without writing. It previews
+  the parent files below: `.codex/config.toml` and `.claude/settings.json` (memory
+  disabled), `AGENTS.md` (note added) and `CLAUDE.md` (redirect to `AGENTS.md`). It ends
+  `vault: any commit would stay local (no origin configured)`. The live run creates
+  `.agents/` on the new vault branch `marrow-first-try`. It also writes `.gitignore`,
+  `AGENTS.md`, `CLAUDE.md`, `.codex/config.toml` and `.claude/settings.json` in the trial
+  directory, as described under [First attach](#first-attach).
 - `current-state.md` begins `As of <date> (@no-HEAD + no commits yet)`. The trial directory
   is not a git repository, so there is no parent revision to stamp.
 - `status` shows `1 uncommitted change, not pushed`. `sync` then prints
@@ -136,13 +156,16 @@ What to expect:
 - The trial uses the local vault. No remote is created and none is needed. These messages
   are expected: `vault: not pushed (no origin configured)` from `attach`, `push: skipped
   (no origin)` from `sync`, and `WARN  no 'origin' remote configured` from `doctor`, which
-  still ends `doctor: OK (1 warning)`. If your vault already has an `origin`, `attach` and
-  `sync` push to it instead, and `doctor` checks it.
+  still ends `doctor: OK (1 warning)`. The trial vault never has an `origin`, whatever your
+  own vault has.
 - `detach` keeps the files. `ls -A` lists `README.md` and `current-state.md` with no `.git`
   entry, and `tail` prints the note. The vault keeps the `marrow-first-try` branch and its
-  history. `detach` leaves the trial directory's `.gitignore`, `AGENTS.md`/`CLAUDE.md` and
-  `.codex`/`.claude` files as they are and prints how to reverse each. Reversing them is up
-  to you.
+  history, in the trial vault. The final `git log` lists the branch's commit subjects,
+  newest first: `detach from marrow`, `trial: first note`, `record marrow .agents note
+  version` and `init via marrow attach`, each prefixed `marrow-first-try: `. `detach`
+  leaves the trial directory's `.gitignore`, `AGENTS.md`/`CLAUDE.md` and
+  `.codex`/`.claude` files as they are and prints how to reverse each. Reversing them is
+  up to you.
 - To run the trial again, use a new id such as `marrow-first-try-2` in the commands. The
   id stays reserved in the vault after `detach`. With `--id marrow-first-try` in a new
   directory, `attach` succeeds and checks out the retained branch, so the earlier note is
