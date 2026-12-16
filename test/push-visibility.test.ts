@@ -61,8 +61,8 @@ cat "${ghDir}/vis-$(basename "$u" .git)"
   if (c === "missing-gh") {
     const only = path.join(fx.root, "path-git-only");
     await mkdir(only, { recursive: true });
-    // git for pushes, tar for attach's backup step; gh deliberately absent.
-    for (const tool of ["git", "tar"]) await symlink(Bun.which(tool) as string, path.join(only, tool));
+    // git for pushes, tar and gzip for attach's backup step; gh deliberately absent.
+    for (const tool of ["git", "tar", "gzip"]) await symlink(Bun.which(tool) as string, path.join(only, tool));
     process.env.PATH = only;
   } else {
     process.env.PATH = `${ghDir}:${process.env.PATH}`;
