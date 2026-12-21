@@ -10,7 +10,8 @@
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "bun check"
+    "typecheck": "bun check",
+    "sim": "bun sim/run.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.0"
