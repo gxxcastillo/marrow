@@ -2,13 +2,14 @@
 // spec/cli.md -> thread -> rename and tidy. The prefix never changes, so a reference that misses
 // the rewrite still resolves while its prefix is unique; `tidy` rewrites it later.
 
-import { link, readFile, rm, unlink } from "node:fs/promises";
+import { link, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "./thread-graph";
 import { errText } from "./thread-errors";
 import { phraseFor } from "./thread-id";
 import { prefixOf, recordToObject, serializeThread, tryRecord } from "./thread-record";
-import { failed, replaceRecord, staleFailure, tempPath, threadPath, withMutation, writeTemp, type StoreEnv, type WriteResult } from "./thread-store";
+import { discardTemp, tempPath } from "./thread-temp";
+import { failed, noteLeftover, replaceRecord, staleFailure, threadPath, withMutation, writeTemp, type Failure, type StoreEnv, type WriteResult } from "./thread-store";
 
 export type RenameResult = WriteResult & { from?: string; rewritten?: number };
 
@@ -36,24 +37,41 @@ export function renameThread(env: StoreEnv, ref: string, phrase: string | undefi
     // Publish the new name, then remove the old one. A crash between the two leaves two files
     // with one prefix and one body, which nothing reports; delete the old file by hand.
     const tmp = tempPath(env.agentsPath, next);
+    const oldFile = threadPath(env.agentsPath, id);
+    const newFile = threadPath(env.agentsPath, next);
+    let failure: Failure | null = null;
     let linked = false;
     try {
-      await writeTemp(m, tmp, serializeThread(built.record, target.body, target.framing));
-      const current = sha256Hex(new Uint8Array(await readFile(threadPath(env.agentsPath, id)).catch(() => new Uint8Array())));
-      if (current !== target.hash) return failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry`);
-      await link(tmp, threadPath(env.agentsPath, next));
-      linked = true;
-      await rm(threadPath(env.agentsPath, id));
+      try {
+        await writeTemp(m, tmp, serializeThread(built.record, target.body, target.framing));
+      } catch (err) {
+        throw new Error(`cannot write ${tmp}: ${errText(err)}`);
+      }
+      const current = sha256Hex(new Uint8Array(await readFile(oldFile).catch(() => new Uint8Array())));
+      if (current !== target.hash) failure = staleFailure(id);
+      else {
+        await link(tmp, newFile);
+        linked = true;
+        await env.hooks?.afterRenameLink?.();
+        // An old file that is already gone leaves the new name as the only copy: that is success.
+        await rm(oldFile, { force: true });
+      }
     } catch (err) {
+      failure = failed(1, `thread: cannot rename ${id}: ${errText(err)}`);
       // The old file is still there, so withdraw the new name rather than leave two files for one thread.
-      if (linked) await rm(threadPath(env.agentsPath, next), { force: true }).catch(() => {});
-      return failed(1, `thread: cannot rename ${id}: ${errText(err)}`);
-    } finally {
-      await unlink(tmp).catch(() => {});
+      if (linked) {
+        try {
+          await rm(newFile, { force: true });
+        } catch (e) {
+          failure.messages.push(`thread: could not remove ${newFile}: ${errText(e)}; the thread is in two files, delete one by hand`);
+        }
+      }
     }
+    const leftover = await discardTemp(env.hooks, tmp);
+    if (failure) return noteLeftover(failure, leftover);
 
     const swap = (x: string | null | undefined): string | null | undefined => (x === id ? next : x);
-    const warnings: string[] = [];
+    const warnings: string[] = leftover === null ? [] : [`thread: renamed ${id}; ${leftover}`];
     let rewritten = 0;
     for (const l of records.values()) {
       const r = l.record;
@@ -64,12 +82,17 @@ export function renameThread(env: StoreEnv, ref: string, phrase: string | undefi
       if (r.resolution?.duplicate_of === id) obj.resolution = { ...r.resolution, duplicate_of: next };
       const updated = tryRecord(obj);
       const failure = updated.ok ? await replaceRecord(m, r.id, { ...l, record: updated.record }, l.hash) : failed(1, updated.error);
-      if (failure && !failure.ok) warnings.push(`thread: could not update references in ${r.id} (${failure.messages[0]}); they still resolve by prefix`);
+      if (failure) warnings.push(rewriteWarning(r.id, failure));
       else rewritten++;
     }
     return { ok: true, id: next, warnings, from: id, rewritten };
   });
 }
+
+// One warning policy for every rewrite after the first: the failed record is unchanged, the
+// rewrites before it stand, and the loop goes on with the next record.
+const rewriteWarning = (id: string, failure: Failure): string =>
+  `thread: could not update references in ${id} (${failure.messages.join("; ")}); they still resolve by prefix`;
 
 // Rewrites every reference that names a thread by an old phrase. With none, nothing is prepared
 // or written.
@@ -85,7 +108,7 @@ export function tidyThreads(env: StoreEnv): Promise<RenameResult> {
     for (const id of ids) {
       const l = m.records.get(id)!;
       const failure = await replaceRecord(m, id, l, l.hash);
-      if (failure && !failure.ok) warnings.push(`thread: could not update ${id} (${failure.messages[0]})`);
+      if (failure) warnings.push(rewriteWarning(id, failure));
       else rewritten++;
     }
     return { ok: true, id: "", warnings, rewritten };

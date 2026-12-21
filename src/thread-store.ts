@@ -1,8 +1,8 @@
 // Single-record thread writes. Protocol: spec/cli.md -> thread -> Write protocol.
 
-import { link, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { link, readFile, rename } from "node:fs/promises";
 import path from "node:path";
-import { graphProblems, loadThreads, sha256Hex, TEMP_PREFIX, THREADS_DIR, type Loaded, type Problem, type Records } from "./thread-graph";
+import { graphProblems, loadThreads, sha256Hex, THREADS_DIR, type Loaded, type Problem, type Records } from "./thread-graph";
 import { applyCreate, type CreateInput, type OpResult, type Refusal } from "./thread-ops";
 import { candidateIds } from "./thread-id";
 import { errCode, errText } from "./thread-errors";
@@ -10,6 +10,7 @@ import { acquireLock } from "./thread-lock";
 import { prepareWrites } from "./thread-prepare";
 import { CANONICAL_FRAMING, serializeThread, type ThreadRecord } from "./thread-record";
 import { resolveNamed } from "./thread-resolve";
+import { discardTemp, tempPath, writeText, type FsHooks } from "./thread-temp";
 
 // `notices` are stderr lines about how refs resolved (`thread: <old> is now <new>`). They
 // are reported on success and on failure.
@@ -18,16 +19,16 @@ export type WriteResult =
   | { ok: false; code: 1 | 2 | 3; messages: string[]; notices?: string[] };
 
 // Test seams. A barrier hook runs at one exact point of the protocol so a test can
-// act there deterministically; `unlink` replaces the temp-name cleanup.
-export interface WriteHooks {
+// act there deterministically; `FsHooks` replace single filesystem calls to inject a failure.
+export interface WriteHooks extends FsHooks {
   beforeLock?: () => Promise<void>; // refs handed over, writer lock not yet acquired
   beforePrepare?: () => Promise<void>; // validated, ignore rule and directory not yet prepared
   newId?: () => string;
   beforeLink?: (final: string) => Promise<void>; // temp written, record not yet published
   afterLink?: () => Promise<void>;
   beforeRecheck?: () => Promise<void>; // temp written, hash not yet rechecked
+  afterRenameLink?: () => Promise<void>; // rename only: new name linked, old file not yet removed
   afterRecheck?: () => Promise<void>; // hash rechecked, rename not yet done: the documented race window
-  unlink?: (file: string) => Promise<void>;
 }
 // `names` are the project names a `<project>#<ref>` ref may start with.
 export interface StoreEnv { agentsPath: string; names?: string[]; hooks?: WriteHooks }
@@ -43,7 +44,8 @@ export interface Mutation {
   prepare(): Promise<WriteResult | null>; // idempotent; a result is a refusal
 }
 
-export const failed = (code: 1 | 2 | 3, ...messages: string[]): WriteResult => ({ ok: false, code, messages });
+export type Failure = Extract<WriteResult, { ok: false }>;
+export const failed = (code: 1 | 2 | 3, ...messages: string[]): Failure => ({ ok: false, code, messages });
 
 // Protocol steps 1, 2 and 6: lock, load and validate, release. The operation then decides
 // (step 3), prepares (step 4) and publishes (step 5). Refs are resolved here, under the
@@ -65,7 +67,7 @@ export async function withMutation(env: StoreEnv, fn: (m: Mutation) => Promise<W
       prepare: async () => {
         if (m.prepared) return null;
         await env.hooks?.beforePrepare?.();
-        const error = await prepareWrites(env.agentsPath);
+        const error = await prepareWrites(env.agentsPath, env.hooks);
         if (error) return failed(1, error);
         m.prepared = true;
         return null;
@@ -85,14 +87,16 @@ function postProblems(records: Records, record: ThreadRecord, body: string): str
 
 export const threadPath = (agentsPath: string, id: string): string => path.join(agentsPath, THREADS_DIR, `${id}.md`);
 
-export const tempPath = (agentsPath: string, id: string): string =>
-  path.join(agentsPath, THREADS_DIR, `${TEMP_PREFIX}${id}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`);
-
 // Every reserved temp file is created here, so none can exist before `prepare` has run.
+// A failed write throws; the caller reports it with `tmp` and removes whatever was left.
 export async function writeTemp(m: Mutation, tmp: string, text: string): Promise<void> {
   if (!m.prepared) throw new Error("thread: a temp file was requested before the write was prepared");
-  await writeFile(tmp, text, { flag: "wx" });
+  await writeText(m.env.hooks, tmp, text, "wx");
 }
+
+// A failure that also reports a temp file that could not be removed. The file stays for the user.
+export const noteLeftover = (f: Failure, leftover: string | null): Failure =>
+  leftover === null ? f : { ...f, messages: [...f.messages, `thread: ${leftover}`] };
 
 // `input.parent` and `input.blockedBy` are refs as typed. They resolve against the graph
 // loaded under the writer lock.
@@ -103,7 +107,6 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
     if (typeof refs === "string") return failed(1, refs);
     const resolved: CreateInput = { ...input, parent: refs.parent[0], blockedBy: refs.blockedBy };
 
-    const unlinkTemp = env.hooks?.unlink ?? unlink;
     const candidates = env.hooks?.newId ? Array.from({ length: 10 }, env.hooks.newId) : candidateIds(input.title, records.keys(), new Date(), input.slug);
     for (const id of candidates) {
       if (records.has(id)) continue;
@@ -116,38 +119,41 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
       if (refusal) return refusal;
       const tmp = tempPath(env.agentsPath, id);
       const final = threadPath(env.agentsPath, id);
-      await writeTemp(m, tmp, serializeThread(op.record, op.body, CANONICAL_FRAMING));
+      try {
+        await writeTemp(m, tmp, serializeThread(op.record, op.body, CANONICAL_FRAMING));
+      } catch (err) {
+        return noteLeftover(failed(1, `thread: cannot write ${tmp}: ${errText(err)}`), await discardTemp(env.hooks, tmp));
+      }
       try {
         await env.hooks?.beforeLink?.(final);
         await link(tmp, final); // publishes a complete record; refuses an existing path
       } catch (err) {
-        await rm(tmp, { force: true });
-        if (errCode(err) === "EEXIST") continue;
-        return failed(1, `thread: cannot publish ${final}: ${errText(err)}`);
+        const leftover = await discardTemp(env.hooks, tmp);
+        if (errCode(err) === "EEXIST" && leftover === null) continue;
+        return noteLeftover(failed(1, `thread: cannot publish ${final}: ${errText(err)}`), leftover);
       }
       await env.hooks?.afterLink?.();
-      const warnings: string[] = [];
-      try {
-        await unlinkTemp(tmp);
-      } catch (err) {
-        warnings.push(`thread: published ${id}; could not remove ${tmp}: ${errText(err)}`);
-      }
-      return { ok: true, id, warnings };
+      const leftover = await discardTemp(env.hooks, tmp);
+      return { ok: true, id, warnings: leftover === null ? [] : [`thread: published ${id}; ${leftover}`] };
     }
     return failed(1, "thread: no unused id for today: every id with this phrase exists, or the title has no usable words");
   });
 }
 
-export const staleFailure = (id: string): WriteResult =>
+export const staleFailure = (id: string): Failure =>
   failed(3, `thread: ${id} changed since it was read; run \`marrow thread show ${id}\`, review it, then retry if the change still applies`);
 
 // Replaces one existing record file with a complete new version, unless the file no longer has
 // the hash it was read with. Returns null on success. The mutation must be prepared.
-export async function replaceRecord(m: Mutation, id: string, next: Pick<Loaded, "record" | "body" | "framing">, readHash: string): Promise<WriteResult | null> {
+export async function replaceRecord(m: Mutation, id: string, next: Pick<Loaded, "record" | "body" | "framing">, readHash: string): Promise<Failure | null> {
   const { env } = m;
   const final = threadPath(env.agentsPath, id);
   const tmp = tempPath(env.agentsPath, id);
-  await writeTemp(m, tmp, serializeThread(next.record, next.body, next.framing));
+  try {
+    await writeTemp(m, tmp, serializeThread(next.record, next.body, next.framing));
+  } catch (err) {
+    return noteLeftover(failed(1, `thread: cannot write ${tmp}: ${errText(err)}`), await discardTemp(env.hooks, tmp));
+  }
   try {
     await env.hooks?.beforeRecheck?.();
     let current: string | null = null;
@@ -155,38 +161,37 @@ export async function replaceRecord(m: Mutation, id: string, next: Pick<Loaded, 
       current = sha256Hex(new Uint8Array(await readFile(final)));
     } catch { /* missing now: treated as changed */ }
     if (current !== readHash) {
-      await rm(tmp, { force: true });
-      return staleFailure(id);
+      return noteLeftover(staleFailure(id), await discardTemp(env.hooks, tmp));
     }
     await env.hooks?.afterRecheck?.();
     await rename(tmp, final);
   } catch (err) {
-    await rm(tmp, { force: true });
-    return failed(1, `thread: cannot write ${final}: ${errText(err)}`);
+    return noteLeftover(failed(1, `thread: cannot write ${final}: ${errText(err)}`), await discardTemp(env.hooks, tmp));
   }
   return null;
 }
 
-export interface UpdateOptions<R extends Record<string, string[]>> {
+export interface UpdateOptions<K extends string> {
   expect?: string;
-  refs?: { [K in keyof R]: string[] }; // relationship refs as typed; resolved under the lock, in key order
+  refs?: Record<K, string[]>; // relationship refs as typed; resolved under the lock, in key order
   // A usage conflict among the resolved refs. It runs after resolution and before `expect`.
-  check?: (refs: R) => Refusal | null;
+  check?: (refs: Record<K, string[]>) => Refusal | null;
 }
 
 // `ref` and `opts.refs` are refs as typed, resolved against the graph loaded under the writer
-// lock. The result's `id` is the thread that was resolved and written.
-export function updateThread<R extends Record<string, string[]> = Record<string, string[]>>(
+// lock. The result's `id` is the thread that was resolved and written. `K` is inferred from
+// `opts.refs`, so a callback can read only the refs that were passed; with none, `refs` is empty.
+export function updateThread<K extends string = never>(
   env: StoreEnv,
   ref: string,
-  op: (target: Loaded, records: Records, refs: R) => OpResult | Promise<OpResult>,
-  opts: UpdateOptions<R> = {},
+  op: (target: Loaded, records: Records, refs: Record<K, string[]>) => OpResult | Promise<OpResult>,
+  opts: UpdateOptions<K> = {},
 ): Promise<WriteResult> {
   return withMutation(env, async (m) => {
     const named = m.resolve({ target: [ref] });
     if (typeof named === "string") return failed(1, named);
     const id = named.target[0];
-    const refs = m.resolve(opts.refs ?? {}) as R | string;
+    const refs = m.resolve(opts.refs ?? ({} as Record<K, string[]>)); // no refs: the empty record, which `K = never` allows
     if (typeof refs === "string") return failed(1, refs);
     const conflict = opts.check?.(refs);
     if (conflict) return failed(conflict.code, conflict.message);

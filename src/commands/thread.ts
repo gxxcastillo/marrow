@@ -10,7 +10,7 @@ import { renameThread, tidyThreads } from "../thread-rename";
 import { createThread, updateThread, type WriteResult } from "../thread-store";
 import { listJson, listLine, showJson, showText } from "../thread-view";
 import {
-  checkExpect, finish, incomplete, many, noteRenamed, one, open, openProject, printNotices, priorityOf, readBody, storeEnv, str,
+  checkExpect, finish, incomplete, many, one, open, openProject, printNotices, priorityOf, readBody, resolveRead, storeEnv, str,
 } from "./thread-support";
 
 const PROJECT: OptionDef = { type: "string", desc: "project name (default: the project containing the current directory)" };
@@ -23,11 +23,10 @@ function usageError(verb: string, message: string): number {
   return 2;
 }
 
-// A store refusal with code 2 is a usage error: report it with the verb's usage line.
-const isUsage = (r: WriteResult): r is Extract<WriteResult, { ok: false }> => !r.ok && r.code === 2;
-
-// Notices about how refs resolved are reported on failure too, ahead of the usage error.
-function storeUsageError(verb: string, result: Extract<WriteResult, { ok: false }>): number {
+// Finishes a write. A refusal with code 2 is a usage error: it reports the verb's usage line
+// after any ref notices, so the caller can correct the invocation.
+function done(verb: string, result: WriteResult, success: string): number {
+  if (result.ok || result.code !== 2) return finish(result, success);
   printNotices(result);
   return usageError(verb, result.messages.join("\n"));
 }
@@ -45,19 +44,18 @@ async function create({ values: v, positionals }: Parsed, ctx: Context): Promise
   const p = await openProject(v, ctx);
   if (typeof p === "number") return p;
   const result = await createThread(storeEnv(p), { title: positionals[0], slug, priority, parent: str(v, "parent"), blockedBy: many(v, "blocked-by"), body: input?.body });
-  return finish(result, result.ok ? `created ${p.key}#${result.id}` : "");
+  return done("create", result, result.ok ? `created ${p.key}#${result.id}` : "");
 }
 
 async function show({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
   const o = await open(v, ctx);
   if (typeof o === "number") return o;
-  const found = resolveRef(positionals[0], o.records, o.p.names);
-  if ("error" in found) {
-    console.error(`thread: ${found.error}`);
+  const found = resolveRead(o, positionals[0]);
+  if (typeof found === "string") {
+    console.error(found);
     if (o.problems.length > 0) incomplete(o.problems);
     return 1;
   }
-  noteRenamed(found);
   const target = o.records.get(found.id)!;
   console.log(v.json ? JSON.stringify(showJson(target, o.records), null, 2) : showText(o.p.key, target, o.records));
   return o.problems.length > 0 ? incomplete(o.problems) : 0;
@@ -77,9 +75,8 @@ async function list({ values: v }: Parsed, ctx: Context): Promise<number> {
   }
   if (v["blocked-on-user"]) rows = rows.filter((l) => l.record.user_blocker !== null);
   if (str(v, "parent") !== undefined) {
-    const parent = resolveRef(str(v, "parent")!, o.records, o.p.names);
-    if ("error" in parent) return (console.error(`thread: ${parent.error}`), 1);
-    noteRenamed(parent);
+    const parent = resolveRead(o, str(v, "parent")!);
+    if (typeof parent === "string") return (console.error(parent), 1);
     rows = rows.filter((l) => l.record.parent === parent.id);
   }
   if (v.json) console.log(JSON.stringify(rows.map((l) => listJson(l, o.records)), null, 2));
@@ -113,8 +110,7 @@ async function set({ values: v, positionals }: Parsed, ctx: Context): Promise<nu
     refs: { parent: one(str(v, "parent")), addBlockers: many(v, "add-blocker"), removeBlockers: many(v, "remove-blocker") },
     check: (refs) => blockerConflict(refs.addBlockers, refs.removeBlockers),
   });
-  if (isUsage(result)) return storeUsageError("set", result);
-  return finish(result, result.ok ? `updated ${p.key}#${result.id}` : "");
+  return done("set", result, result.ok ? `updated ${p.key}#${result.id}` : "");
 }
 
 async function close({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
@@ -132,7 +128,7 @@ async function close({ values: v, positionals }: Parsed, ctx: Context): Promise<
   const result = await updateThread(storeEnv(p), positionals[0], (t, records, refs) =>
     applyClose(t, records, { kind, reason: str(v, "reason")!, duplicateOf: refs.duplicateOf[0], verification: Object.keys(verification).length > 0 ? verification : undefined }, commitExists),
     { expect: str(v, "expect"), refs: { duplicateOf: one(str(v, "duplicate-of")) } });
-  return finish(result, result.ok ? `closed ${p.key}#${result.id}` : "");
+  return done("close", result, result.ok ? `closed ${p.key}#${result.id}` : "");
 }
 
 async function rename({ values: v, positionals }: Parsed, ctx: Context): Promise<number> {
@@ -142,16 +138,19 @@ async function rename({ values: v, positionals }: Parsed, ctx: Context): Promise
   const p = await openProject(v, ctx);
   if (typeof p === "number") return p;
   const result = await renameThread(storeEnv(p), positionals[0], positionals[1], { expect: str(v, "expect") });
-  if (isUsage(result)) return storeUsageError("rename", result);
   const rewritten = result.ok && result.rewritten ? ` (updated references in ${result.rewritten})` : "";
-  return finish(result, result.ok ? `renamed ${p.key}#${result.from} to ${p.key}#${result.id}${rewritten}` : "");
+  return done("rename", result, result.ok ? `renamed ${p.key}#${result.from} to ${p.key}#${result.id}${rewritten}` : "");
 }
 
 async function tidy({ values: v }: Parsed, ctx: Context): Promise<number> {
   const p = await openProject(v, ctx);
   if (typeof p === "number") return p;
   const result = await tidyThreads(storeEnv(p));
-  return finish(result, result.ok ? (result.rewritten ? `updated references in ${result.rewritten} records` : "no stale references") : "");
+  // "no stale references" is only for a clean no-op: a tidy whose rewrites all failed still reports its warnings.
+  const clean = result.ok && !result.rewritten && result.warnings.length === 0;
+  const n = result.ok ? result.rewritten ?? 0 : 0;
+  const text = clean ? "no stale references" : n > 0 ? `updated references in ${n} records` : `no references updated (${result.ok ? result.warnings.length : 0} failed)`;
+  return finish(result, result.ok ? text : "");
 }
 
 const opt = (desc: string, extra: Partial<OptionDef> = {}): OptionDef => ({ type: "string", desc, ...extra });

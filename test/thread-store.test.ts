@@ -271,6 +271,16 @@ describe("update", () => {
     expect(idOf(await updateThread(env, id, retitle("X"), { expect: fresh }))).toBe(id);
   });
 
+  test("stale rename and stale update share one retry advice", async () => {
+    const id = idOf(await createThread(env, { title: "T", slug: "t" }));
+    const zeros = "0".repeat(64);
+    const update = await updateThread(env, id, retitle("X"), { expect: zeros });
+    const renamed = await renameThread(env, id, "other", { expect: zeros });
+    expect(update).toMatchObject({ ok: false, code: 3 });
+    expect(renamed).toEqual(update);
+    expect(!update.ok && update.messages[0]).toContain("retry if the change still applies");
+  });
+
   test("an editor change before the final hash check is detected (exit 3) and preserved", async () => {
     const id = idOf(await createThread(env, { title: "T", slug: "t" }));
     const edited = (await readFile(file(id), "utf8")) + "\neditor change\n";

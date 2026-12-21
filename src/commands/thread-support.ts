@@ -1,8 +1,8 @@
 // Helpers shared by the `marrow thread` verb handlers (thread.ts).
 
 import type { Context, Parsed } from "../cli-core";
-import { graphProblems, loadThreads, type Problem, type Records, type Resolved } from "../thread-graph";
-import { renamedNotice } from "../thread-resolve";
+import { graphProblems, loadThreads, type Problem, type Records } from "../thread-graph";
+import { resolveOne } from "../thread-resolve";
 import { resolveThreadProject, type ThreadProject } from "../thread-project";
 import type { StoreEnv, WriteResult } from "../thread-store";
 
@@ -41,9 +41,13 @@ export function incomplete(problems: Problem[]): number {
   return 1;
 }
 
-export function noteRenamed(r: Resolved): void {
-  const notice = renamedNotice(r);
-  if (notice) console.error(notice);
+// Resolves one ref for a read through the shared resolver and prints any renamed notice.
+// A string result is the error line to print.
+export function resolveRead(o: Opened, ref: string): string | { id: string } {
+  const notices: string[] = [];
+  const r = resolveOne(ref, o.records, o.p.names, notices);
+  for (const n of notices) console.error(n);
+  return r;
 }
 
 export const one = (s: string | undefined): string[] => (s === undefined ? [] : [s]);

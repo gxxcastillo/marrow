@@ -1106,16 +1106,23 @@ it the phrase comes from the current title, and a title with no usable words is 
 error. Renaming to the current phrase is refused. It publishes the record under the new
 file name with the new `id`, then removes the old file, then rewrites `parent`,
 `blocked_by`, and `resolution.duplicate_of` in every record that named the thread. A
-record that cannot be rewritten gets a stderr warning and keeps working, because its
-reference still resolves by prefix while no other thread shares it. A phrase that makes the
+record that cannot be rewritten (a failed temp write, or a change since it was read) gets
+a stderr warning naming it and the error, is left as it was, and keeps working, because its
+reference still resolves by prefix while no other thread shares it. The records before
+it stay rewritten and the records after it are still attempted. A phrase that makes the
 id of an existing thread is refused. It prints `renamed <project>#<old> to <project>#<new>`,
-plus `(updated references in <n>)` when records were rewritten. `--expect` applies to the
+plus `(updated references in <n>)` when records were rewritten, where `<n>` counts only the
+records actually rewritten. `--expect` applies to the
 renamed record. A crash between publishing and removing leaves two files for one thread, which
 nothing reports; delete the old file by hand.
 
 **`tidy`** rewrites every record that names a thread by an old phrase so it names the
-current id. It prints `updated references in <n> records` or `no stale references`. With
-nothing to rewrite it changes nothing, including `.gitignore`.
+current id. A record that cannot be rewritten gets the same stderr warning as in `rename`,
+the other records are still attempted, and a later `tidy` retries the rest. It prints
+`updated references in <n> records`, counting the records actually rewritten, or
+`no references updated (<k> failed)` when every rewrite failed (after the warnings), or
+`no stale references` when there was nothing to rewrite and nothing failed. With nothing to rewrite it changes nothing,
+including `.gitignore`. Its exit code is `0` whenever the command ran, warnings included.
 Reads and other writes already treat such references as pointing at the current id, and a
 write of that record saves the current id.
 
@@ -1123,7 +1130,9 @@ write of that record saves the current id.
 `show`. When given, the write is refused with exit `3` if the file's current hash
 differs. Without it, the command still refuses if the file changed between its own read
 and its write. Exit `3` means the record changed under the caller: run `show` again,
-review the latest record, and retry only if the decision still holds. A body edit
+review the latest record, and retry only if the change still applies. `set`, `close` and
+`rename` print the same advice on stderr: "thread: <id> changed since it was read; run
+`marrow thread show <id>`, review it, then retry if the change still applies". A body edit
 changes the version. Only `create` accepts body text. There is no bulk update interface and no way
 to replace a body; edit an existing body in an editor.
 
@@ -1160,8 +1169,10 @@ to replace a body; edit an existing body in an editor.
    `.agents/.gitignore` contains `/threads/.tmp-*`, adding the line if needed. Verify
    with `git check-ignore` that a reserved temp path is ignored and that no tracked file
    already matches, then create `threads/` if it is absent. A failure exits `1` before
-   any record is touched. The first successful write in a project performs this step, and
-   that is the opt-in. The new `.gitignore` is an ordinary working-memory change that
+   any record is touched; a failure to write `.gitignore` or create `threads/` exits `1` as
+   `thread: cannot write <path>: <error>` or `thread: cannot create <path>: <error>`, after any
+   `thread: <old> is now <new>` notices, and a retry continues from what was installed. The
+   first successful write in a project performs this step, and that is the opt-in. The new `.gitignore` is an ordinary working-memory change that
    `sync` commits.
 5. Write the complete new file to `threads/.tmp-<id>-<pid>-<nonce>` and close it. A new
    record has the metadata block, a blank line, and the body. An existing record keeps
@@ -1170,6 +1181,12 @@ to replace a body; edit an existing body in an editor.
    re-serialized in canonical form, including for `rename` targets and rewritten
    references. When the block was already canonical and nothing changed, the new file
    has the same bytes and hash as the old one.
+   - If the temp file of the record the command is changing (the one `create`, `set`,
+     `close` or `rename` names) cannot be written, the command exits `1` with
+     `thread: cannot write <temp>: <error>` after any notices. The record is untouched and
+     the lock is released, so the same command can be retried. If the partial temp cannot be
+     removed, a second line `thread: could not remove <temp>: <error>` says so and the file
+     stays for the user to delete.
    - `create` then publishes with `link(temp, final)`, which fails if `<final>` exists.
      On collision it tries the next candidate id: another unused `RR` for the day. If none
      is free it exits `1`. It never renames over an existing record.
@@ -1189,7 +1206,8 @@ or a filesystem error. marrow does not roll these back and does not remove the r
 a failure, because the rule also protects any temp file that failure left. `rename` and
 `tidy` write one file at a time and are not transactions: a record that fails after an
 earlier one was rewritten gives the warning described above, and the earlier rewrite
-stands.
+stands. A temp file that cannot be removed after a refusal, or after `rename` published
+its new name, is reported the same way and left in place; the lock is released regardless.
 
 Each of `create`, `set`, and `close` changes exactly one record. `rename` changes the
 renamed record and then each record that references it, one file at a time under the same lock;
@@ -1218,8 +1236,12 @@ anything beyond record structure and graph rules.
 
 **Exit codes.** `0`: success (including a published `create` whose temp cleanup failed).
 `1`: failed operation or validation, invalid records, lock held, no or ambiguous
-project, or unresolved ref. `2`: usage error, including a missing verb, unknown verb or
-option, a missing required argument, and conflicting options. `3`: stale version, from
+project, unresolved ref, or a filesystem error while preparing or writing the record being
+changed. `2`: usage error, including a missing verb, unknown verb or
+option, a missing required argument, and conflicting options. Every `2` from `create`, `set`,
+`rename` and `close`, including one decided under the writer lock, prints
+`marrow thread <verb>: <reason>` followed by the verb's `usage:` line, after any
+`thread: <old> is now <new>` notices. `3`: stale version, from
 `--expect` or the write-time recheck.
 
 ## `convention`
