@@ -60,10 +60,20 @@ export async function checkProjectWorktrees(
       warn(`${wt.branch}: stale marrow .agents note (${versions}); run \`marrow refresh ${displayPath(projectDir)}\` to update it`);
     }
 
+    // One listing of threads/ feeds both the persistence preview below and the thread checks at the end.
+    // A listing error must surface where it always did: persistenceBlockStatus falls back to its own
+    // probe, and the error is rethrown at the thread checks below.
+    let threads: Awaited<ReturnType<typeof threadHealth>> | undefined;
+    let threadsError: unknown;
+    try {
+      threads = await threadHealth(wt.path);
+    } catch (err) {
+      threadsError = err;
+    }
     // The working-memory persistence block gets the same staleness detection and
     // `refresh` remediation as the note above — tracking a version in the ledger only
     // means something once something reads and acts on it.
-    const blockStatus = await persistenceBlockStatus(toolRoot, wt.path, path.basename(projectDir), wt.branch);
+    const blockStatus = await persistenceBlockStatus(toolRoot, wt.path, path.basename(projectDir), wt.branch, threads?.hasRecordFiles);
     if (blockStatus.kind === "current") {
       currentPersistenceBlocks++;
     } else if (blockStatus.kind === "missing") {
@@ -120,7 +130,7 @@ export async function checkProjectWorktrees(
 
     // Threads are optional: a project with no threads/ directory passes. Only record
     // structure, references to renamed threads, and leftover reserved temp files are checked (`cli.md` → `thread`).
-    const threads = await threadHealth(wt.path);
+    if (!threads) throw threadsError;
     const found = [
       threads.invalid.length > 0 ? `${countLabel(threads.invalid.length, "invalid thread record")} (${threads.invalid.join(", ")})` : "",
       threads.temps.length > 0 ? `${countLabel(threads.temps.length, "leftover temp file")} (${threads.temps.join(", ")})` : "",

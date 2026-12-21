@@ -90,9 +90,10 @@ export function withoutPersistenceSection(existing: string): string | null {
   return after;
 }
 
-async function renderPersistenceBlock(toolRoot: string, agentsPath: string, project: string, branch: string): Promise<string> {
+// `hasThreads` lets a caller that already listed threads/ skip a second listing.
+async function renderPersistenceBlock(toolRoot: string, agentsPath: string, project: string, branch: string, hasThreads?: boolean): Promise<string> {
   const block = await renderTemplate(toolRoot, "persistence-block.md", { project, branch });
-  if (!(await hasThreadFiles(agentsPath))) return block;
+  if (!(hasThreads ?? await hasThreadFiles(agentsPath))) return block;
   return `${block.trimEnd()}\n- Find the next ready thread with \`marrow thread list --ready\`.\n`;
 }
 
@@ -143,13 +144,14 @@ export async function persistenceBlockStatus(
   agentsPath: string,
   project: string,
   branch: string,
+  hasThreads?: boolean,
 ): Promise<PersistenceBlockStatus> {
   const currentVersion = await templateVersion(toolRoot, "persistence-block.md");
   const readmePath = path.join(agentsPath, "README.md");
   if (!existsSync(readmePath)) return { kind: "missing" };
 
   const existing = await readFile(readmePath, "utf8");
-  const currentBlock = normalized(await renderPersistenceBlock(toolRoot, agentsPath, project, branch));
+  const currentBlock = normalized(await renderPersistenceBlock(toolRoot, agentsPath, project, branch, hasThreads));
   const match = persistenceSection(existing);
   if (!match) return { kind: "missing" };
   // Exact match against the extracted section, not a substring search over the whole

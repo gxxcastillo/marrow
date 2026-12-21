@@ -1,6 +1,7 @@
 // Loading a project's thread records and validating the graph between them.
 // Structural checks only: marrow never reads a thread body (spec/architecture.md).
 
+import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { ID_RE, parseThread, type ThreadRecord } from "./thread-record";
@@ -17,11 +18,14 @@ export type Records = Map<string, Loaded>;
 export const THREADS_DIR = "threads";
 export const TEMP_PREFIX = ".tmp-";
 
+// The one opt-in rule for a thread record file: a file or symlink named `<id>.md`.
+type Entry = Pick<Dirent, "name" | "isFile" | "isSymbolicLink">;
+const isMdFile = (e: Entry): boolean => (e.isFile() || e.isSymbolicLink()) && e.name.endsWith(".md");
+export const isRecordFile = (e: Entry): boolean => isMdFile(e) && ID_RE.test(e.name.slice(0, -3));
+
 export async function hasThreadFiles(agentsPath: string): Promise<boolean> {
   try {
-    const entries = await readdir(path.join(agentsPath, THREADS_DIR), { withFileTypes: true });
-    return entries.some((entry) => (entry.isFile() || entry.isSymbolicLink()) &&
-      entry.name.endsWith(".md") && ID_RE.test(entry.name.slice(0, -3)));
+    return (await readdir(path.join(agentsPath, THREADS_DIR), { withFileTypes: true })).some(isRecordFile);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return false;
@@ -38,24 +42,32 @@ const problem = (id: string, message: string): Problem => ({ file: `${THREADS_DI
 // Parses every `threads/*.md`. Reserved temp files and non-.md entries are not records.
 // Invalid files are reported and left out of `records`, never silently dropped. `stale` lists
 // references to a thread's old name, already pointed at its current id.
-export async function loadThreads(agentsPath: string): Promise<{ records: Records; problems: Problem[]; stale: Problem[] }> {
+// One directory listing serves the whole load. `temps` are reserved temp entries of any type,
+// sorted. `candidates` counts the validly named files and symlinks, whether or not they parse.
+export interface LoadedThreads { records: Records; problems: Problem[]; stale: Problem[]; temps: string[]; candidates: number }
+export async function loadThreads(agentsPath: string): Promise<LoadedThreads> {
   const dir = path.join(agentsPath, THREADS_DIR);
   const records: Records = new Map();
   const problems: Problem[] = [];
-  let entries: string[];
+  let dirents;
   try {
-    entries = (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() || e.isSymbolicLink()).map((e) => e.name);
+    dirents = await readdir(dir, { withFileTypes: true });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { records, problems, stale: [] };
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { records, problems, stale: [], temps: [], candidates: 0 };
     throw err;
   }
-  for (const name of entries.filter((n) => n.endsWith(".md") && !n.startsWith(TEMP_PREFIX)).sort()) {
+  const temps = dirents.map((e) => e.name).filter((n) => n.startsWith(TEMP_PREFIX)).sort();
+  const mdEntries = dirents.filter((e) => isMdFile(e) && !e.name.startsWith(TEMP_PREFIX));
+  let candidates = 0;
+  for (const entry of mdEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    const name = entry.name;
     const id = name.slice(0, -3);
     const file = `${THREADS_DIR}/${name}`;
-    if (!ID_RE.test(id)) {
+    if (!isRecordFile(entry)) {
       problems.push({ file, message: "file name is not a thread id" });
       continue;
     }
+    candidates++;
     let bytes: Uint8Array;
     try {
       bytes = new Uint8Array(await readFile(path.join(dir, name)));
@@ -74,29 +86,24 @@ export async function loadThreads(agentsPath: string): Promise<{ records: Record
     if (parsed.ok) records.set(id, { record: parsed.record, body: parsed.body, framing: parsed.framing, hash: sha256Hex(bytes) });
     else problems.push({ file, message: parsed.error });
   }
-  return { records, problems, stale: healRefs(records).map((s) => problem(s.id, s.message)) };
+  return { records, problems, stale: healRefs(records).map((s) => problem(s.id, s.message)), temps, candidates };
 }
 
 // What `status` and `doctor` report: files with problems (parse or graph), leftover
 // stale references, leftover reserved temp files, and user blockers on open or active threads (deferred work is
 // set aside on purpose, so it does not ask for attention). A project with no threads/
 // directory is healthy.
-export interface ThreadHealth { invalid: string[]; stale: string[]; temps: string[]; userBlockers: Array<{ id: string; text: string }> }
+// `hasRecordFiles` is what `hasThreadFiles` answers, taken from the same listing.
+export interface ThreadHealth { invalid: string[]; stale: string[]; temps: string[]; userBlockers: Array<{ id: string; text: string }>; hasRecordFiles: boolean }
 export async function threadHealth(agentsPath: string): Promise<ThreadHealth> {
-  const { records, problems, stale: staleRefs } = await loadThreads(agentsPath);
+  const { records, problems, stale: staleRefs, temps, candidates } = await loadThreads(agentsPath);
   const invalid = [...new Set([...problems, ...graphProblems(records)].map((p) => p.file))].sort();
   const stale = [...new Set(staleRefs.map((p) => p.file))].sort();
-  let temps: string[] = [];
-  try {
-    temps = (await readdir(path.join(agentsPath, THREADS_DIR))).filter((n) => n.startsWith(TEMP_PREFIX)).sort();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
   const userBlockers = [...records.values()]
     .filter((l) => l.record.user_blocker !== null && (l.record.status === "open" || l.record.status === "active"))
     .sort(byPriority)
     .map((l) => ({ id: l.record.id, text: l.record.user_blocker as string }));
-  return { invalid, stale, temps, userBlockers };
+  return { invalid, stale, temps, userBlockers, hasRecordFiles: candidates > 0 };
 }
 
 // Returns one cycle (as a closed id path) reachable through `next`, or null.
