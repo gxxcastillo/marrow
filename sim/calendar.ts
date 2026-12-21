@@ -1,17 +1,21 @@
 // The calendar: which operations happen on which day. It is data only. Targets (which thread to
 // close, which parent to pick) are chosen when an operation runs, against the ground-truth model.
+import type { MachineName } from "./cli";
 import type { Profile, Role } from "./profile";
 import { Rng } from "./rng";
 
 export type OpType =
   | "create" | "close" | "reparent" | "rename" | "blocker" // thread commands
   | "bodyEdit" | "plan" | "state" // hand edits
-  | "sync" | "status" | "doctor" | "refresh";
+  | "sync" | "status" | "doctor" | "refresh"
+  | "scenario"; // a collision or fault scenario (scenarios.ts)
 
 export interface CalOp {
   type: OpType;
   project?: string; // absent for status, doctor and refresh
   offsetSec: number; // seconds after the day's 09:00 start
+  machine?: MachineName; // absent means machine A
+  scenario?: string; // for type "scenario"
 }
 export interface CalDay {
   day: number; // 0-based
@@ -34,8 +38,8 @@ function isActive(role: Role, day: number, working: boolean, phase: number, rng:
 }
 
 // n with mean `mean`: the mean times a uniform factor in [0.5, 1.5), rounded to an integer.
-const around = (mean: number, rng: Rng): number => Math.round(mean * (0.5 + rng.next()));
-const bernoulli = (p: number, rng: Rng): boolean => rng.next() < p;
+export const around = (mean: number, rng: Rng): number => Math.round(mean * (0.5 + rng.next()));
+export const bernoulli = (p: number, rng: Rng): boolean => rng.next() < p;
 
 export function assignRoles(names: string[], profile: Profile, seed: number): Record<string, string> {
   const roles = new Rng(seed ^ 0x701e5).shuffle(profile.projectRoles);

@@ -1,12 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmod, rm, symlink } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, stat, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
-import { cli, normalize, spawnEnv, withoutWallTime, type World } from "./cli";
+import { cli, normalize, randomSeed, spawnEnv, withoutWallTime, type World } from "./cli";
 import { assertSafe, GuardError } from "./guard";
 import { utcDayPrefix } from "./probe";
 import { assignRoles, countOps, generateCalendar, weekdayOf } from "./calendar";
 import { Executor } from "./activity";
+import { addMachineB, addScenarios, scenarioDays, SCENARIOS } from "./calendar-b";
+import { expectedFailure, rejectedBranches, syncDone } from "./classify";
+import { prefixOf } from "./collision";
+import { Fleet } from "./fleet";
+import { makeFixture } from "./fixture";
+import { follow, printedSteps } from "./reconcile";
+import { keepBoth, verifyConflicts } from "./conflict";
+import { judgeView } from "./view";
+import { issueLines, noWorseThan, type Step } from "./scenario-ctx";
+import { bucketOf, timingByDay } from "./timing";
 import { runCalendarOnly } from "./drive";
 import { dryEnv, realEnv } from "./env";
 import { Model } from "./model";
@@ -193,6 +203,14 @@ describe("normalize", () => {
     const w = await world();
     expect(normalize(w, "defaced decade abcdefa 1a2b3c4 deadbeef1")).toBe("defaced decade abcdefa <hash> <hash>");
   });
+
+  test("folds truncated temp roots and process ids in temp file names", async () => {
+    const w = await world();
+    expect(normalize(w, "...st-O1xBKk/machine-b/dev/alpha  alpha")).toBe("<root>/machine-b/dev/alpha  alpha");
+    expect(normalize(w, "...-NDmkoS/dev/bravo")).toBe("<root>/dev/bravo");
+    expect(normalize(w, "x/.tmp-ab123-slug-2-75133-a1b2c3d4 and 'x/.tmp-ab123-92348-a1b2c3d4'")).toContain("slug-2-<pid>-<hash>");
+    expect(normalize(w, "record mar... next")).toBe("record mar... next");
+  });
 });
 
 describe("hand edits", () => {
@@ -253,5 +271,230 @@ describe("activity (dry)", () => {
   test("a command without a measurement is estimated and recorded", () => {
     const { scale } = planCalendar(NAMES, DEFAULT_PROFILE, 1, 5, { "thread create": 50, "thread close": 50, sync: 50, status: 50, doctor: 50, refresh: 50 });
     expect(scale.estimatedCommands).toEqual(["thread rename", "thread set"]);
+  });
+});
+
+describe("two machines", () => {
+  const cal = generateCalendar(NAMES, DEFAULT_PROFILE, 1, 30);
+  test("machine B is deterministic, alternates working days and leaves machine A's ops alone", () => {
+    const withB = addMachineB(cal, NAMES, DEFAULT_PROFILE, 1);
+    expect(addMachineB(cal, NAMES, DEFAULT_PROFILE, 1)).toEqual(withB);
+    expect(addMachineB(cal, NAMES, DEFAULT_PROFILE, 2)).not.toEqual(withB);
+    const aOps = (c: typeof cal) => c.map((d) => d.ops.filter((o) => o.machine !== "B"));
+    expect(aOps(withB)).toEqual(aOps(cal));
+    const bDays = withB.filter((d) => d.ops.some((o) => o.machine === "B"));
+    expect(bDays.length).toBeGreaterThan(5);
+    expect(bDays.length).toBeLessThan(withB.filter((d) => DEFAULT_PROFILE.workingWeekdays.includes(d.weekday)).length);
+    const projects = new Set(withB.flatMap((d) => d.ops.filter((o) => o.machine === "B" && o.project).map((o) => o.project)));
+    expect(projects.size).toBeGreaterThanOrEqual(DEFAULT_PROFILE.machineB.projectsMin);
+    expect(projects.size).toBeLessThanOrEqual(DEFAULT_PROFILE.machineB.projectsMax);
+  });
+  test("scenario days are working days, pinned days win, and every scenario is scheduled once", () => {
+    const days = scenarioDays(30, DEFAULT_PROFILE.workingWeekdays, 1, { collision: 7 });
+    expect(days.collision).toBe(7);
+    for (const s of SCENARIOS) expect(DEFAULT_PROFILE.workingWeekdays).toContain(weekdayOf(days[s]));
+    expect(scenarioDays(30, DEFAULT_PROFILE.workingWeekdays, 1, { collision: 7 })).toEqual(days);
+    const planned = addScenarios(cal, days).flatMap((d) => d.ops.filter((o) => o.type === "scenario").map((o) => o.scenario));
+    expect([...planned].sort()).toEqual([...SCENARIOS].sort());
+  });
+  test("the preload random stream is seeded per spawn", () => {
+    const w = { seed: 1 } as World;
+    expect(randomSeed(w, 5)).toBe(randomSeed(w, 5));
+    expect(randomSeed(w, 5)).not.toBe(randomSeed(w, 6));
+    expect(randomSeed({ seed: 2 } as World, 5)).not.toBe(randomSeed(w, 5));
+  });
+  test("the fleet tracks which machine is behind", () => {
+    const f = new Fleet();
+    expect(f.isBehind("B", "p")).toBe(false);
+    f.pushed("A", "p");
+    expect(f.isBehind("B", "p")).toBe(true);
+    expect(f.isBehind("A", "p")).toBe(false);
+    expect(f.isBehind("B", "q")).toBe(false);
+    f.pulled("B", "p");
+    expect(f.isBehind("B", "p")).toBe(false);
+  });
+  test("the model shows a thread to the other machine only after the first has synced and the second has", () => {
+    const m = new Model();
+    m.add("p", { id: "a1", title: "t", parent: null, blockers: [], createdDay: 1 }, "A");
+    m.add("p", { id: "s1", title: "s", parent: null, blockers: [], createdDay: 1 }, "A", "collision");
+    expect(m.visible("p", "B")).toHaveLength(0);
+    m.markSynced("p", "B");
+    expect(m.visible("p", "B")).toHaveLength(0);
+    m.markSynced("p", "A");
+    m.markSynced("p", "B");
+    expect(m.visible("p", "B").map((t) => t.id)).toEqual(["a1", "s1"]);
+    expect(m.counts("p").total).toBe(1);
+    expect(m.countsAll("p").total).toBe(2);
+  });
+});
+
+describe("failure classification", () => {
+  const push = "push: ERROR To /x/origin.git\n   1..2  alpha -> alpha\n ! [rejected]        bravo -> bravo (non-fast-forward)\nerror: failed to push some refs to '/x/origin.git'\n";
+  const r = (stdout: string, stderr = "", code = 1) => ({ code, stdout, stderr });
+  test("a sync that only failed to push other branches is expected, not a failure of the project", () => {
+    expect(rejectedBranches(push, "alpha")).toEqual(["bravo"]);
+    expect(expectedFailure(["sync", "alpha"], r("alpha: committed (1 change(s))\n", push), [], "alpha")).toMatch(/bravo/);
+    expect(syncDone("alpha", r("alpha: committed (1 change(s))\n", push), "alpha")).toBe(true);
+  });
+  test("a rejected push of the project itself is not expected", () => {
+    expect(rejectedBranches(push, "bravo")).toBeUndefined();
+    expect(syncDone("bravo", r("", push), "bravo")).toBe(false);
+  });
+  test("a fetch warning, another warning or error, or a stray line is not expected", () => {
+    expect(rejectedBranches(`fetch: WARN could not reach origin\n${push}`, "alpha")).toBeUndefined();
+    expect(rejectedBranches(`alpha: WARN something\n${push}`, "alpha")).toBeUndefined();
+    expect(rejectedBranches(`alpha: ERROR git status failed: x\n${push}`, "alpha")).toBeUndefined();
+    expect(rejectedBranches(`${push} ! [remote rejected] bravo -> bravo (hook declined)\n`, "alpha")).toBeUndefined();
+    expect(rejectedBranches("push: ERROR fatal: unable to access\n", "alpha")).toBeUndefined();
+    expect(rejectedBranches("", "alpha")).toBeUndefined();
+    expect(syncDone("alpha", r("alpha: ERROR local changes", "", 1), "alpha")).toBe(false);
+    expect(syncDone("alpha", r("alpha: fast-forwarded\n", "", 0))).toBe(true);
+  });
+  test("a sync failure is not judged without the project's branch", () => {
+    expect(syncDone("alpha", r("", push))).toBe(false);
+  });
+  test("a doctor failure is expected only for the bare project", () => {
+    const fail = "FAIL  alpha: parent repo (/p) does not ignore .agents\n";
+    expect(expectedFailure(["doctor"], r(fail), ["alpha"])).toBeDefined();
+    expect(expectedFailure(["doctor"], r(fail), ["bravo"])).toBeUndefined();
+    expect(expectedFailure(["doctor"], r(`${fail}FAIL  other thing\n`), ["alpha"])).toBeUndefined();
+  });
+});
+
+describe("reconciliation", () => {
+  const moved = "echo: ERROR echo has local changes and origin/echo has moved; reconcile manually:\n  cd /x\n  git stash\n  git merge --ff-only origin/echo\n  git stash pop\nThen re-run: marrow sync echo\n";
+  const diverged = "echo: ERROR echo has diverged from origin/echo \u2014 both sides have commits the other lacks; reconcile manually:\n  cd /x\n  git pull --no-rebase origin echo\nThen re-run: marrow sync echo\n";
+  test("the steps are the git lines the refusal printed, in order", () => {
+    expect(printedSteps(moved)).toEqual({ branch: "echo", steps: [["stash"], ["merge", "--ff-only", "origin/echo"], ["stash", "pop"]] });
+    expect(printedSteps(diverged)).toEqual({ branch: "echo", steps: [["pull", "--no-rebase", "origin", "echo"]] });
+    expect(printedSteps("echo: ERROR echo has diverged from origin/echo")).toBeUndefined();
+    expect(printedSteps("push: ERROR To /x\n ! [rejected] a -> a (non-fast-forward)\n")).toBeUndefined();
+  });
+  const marked = "keep\n<<<<<<< Updated upstream\nB line\n=======\nA line\n>>>>>>> Stashed changes\nend\n";
+  test("keeping both sides drops only the marker lines", () => {
+    const k = keepBoth(marked);
+    expect(k).toMatchObject({ ours: ["B line"], theirs: ["A line"], markers: true });
+    expect(k.merged).toBe("keep\nB line\nA line\nend\n");
+    expect(keepBoth("plain\n").markers).toBe(false);
+  });
+  // A scripted fake: `script` answers git calls by their first words; the stash list is a stack of shas.
+  function fake(script: Record<string, (args: string[]) => { code?: number; stdout?: string; stderr?: string }>, files: Record<string, string> = {}) {
+    const calls: string[] = [];
+    const fx = {
+      exists: async (f: string) => f in files,
+      read: async (f: string) => files[f],
+      write: async (f: string, t: string) => { files[f] = t; },
+    } as never;
+    const git = async (args: string[]) => {
+      calls.push(args.join(" "));
+      const h = script[args.slice(0, 2).join(" ")] ?? script[args[0]];
+      const o = h ? h(args) : {};
+      return { code: o.code ?? 0, stdout: o.stdout ?? "", stderr: o.stderr ?? "" };
+    };
+    return { io: { git, fx, cwd: "/c" }, calls, files };
+  }
+  test("a stash that saved nothing is recorded and the printed pop is skipped", async () => {
+    const f = fake({ "rev-parse -q": () => ({ code: 1 }), stash: () => ({ stdout: "No local changes to save\n" }) });
+    const done = await follow(f.io, printedSteps(moved)!.steps);
+    expect(done.events.join("|")).toMatch(/saved nothing/);
+    expect(done.events.join("|")).toMatch(/skipped the printed git stash pop/);
+    expect(done.failures).toEqual([]);
+    expect(f.calls.filter((c) => c.startsWith("stash drop"))).toEqual([]);
+  });
+  test("a pop that fails without unmerged paths is a failure and drops nothing", async () => {
+    let n = 0;
+    const f = fake({
+      "rev-parse -q": () => ({ stdout: `sha${n}\n` }),
+      "stash pop": () => ({ code: 1, stderr: "error: untracked working tree files would be overwritten\n" }),
+      stash: () => { n++; return { stdout: "Saved\n" }; },
+    });
+    const done = await follow(f.io, printedSteps(moved)!.steps);
+    expect(done.failures.join("|")).toMatch(/stash pop exit 1/);
+    expect(f.calls.some((c) => c.startsWith("stash drop"))).toBe(false);
+  });
+  test("a conflicted pop keeps both sides and drops only the stash this run created", async () => {
+    let n = 0;
+    let unmerged = false;
+    const f = fake({
+      "rev-parse -q": (a) => (a.includes("MERGE_HEAD") ? { code: 1 } : { stdout: `sha${n}\n` }),
+      "diff --name-only": () => ({ stdout: unmerged ? "t.md\n" : "" }),
+      "stash pop": () => { unmerged = true; return { code: 1, stderr: "CONFLICT\n" }; },
+      add: () => { unmerged = false; return {}; },
+      stash: () => { n++; return { stdout: "Saved\n" }; },
+    }, { "/c/t.md": marked });
+    const done = await follow(f.io, printedSteps(moved)!.steps);
+    expect(done.failures).toEqual([]);
+    expect(done.conflicts).toMatchObject([{ file: "t.md", ours: ["B line"], theirs: ["A line"] }]);
+    expect(f.files["/c/t.md"]).toBe("keep\nB line\nA line\nend\n");
+    expect(f.calls.filter((c) => c.startsWith("stash drop")).length).toBe(1);
+    expect(await verifyConflicts(f.io.fx, "/c", done.conflicts)).toEqual([]);
+    f.files["/c/t.md"] = "keep\nA line\n";
+    expect((await verifyConflicts(f.io.fx, "/c", done.conflicts)).map((l) => `${l.side}:${l.line}`)).toEqual(["ours:B line"]);
+  });
+});
+
+describe("fixture guard", () => {
+  test("a write through a symlink to outside the root is refused, and nothing is written", async () => {
+    const w = await world();
+    const outside = await mkdtemp(path.join(userInfo().homedir, ".sim-outside-"));
+    try {
+      const fx = makeFixture(w, (t) => t);
+      const dir = fx.parent("alpha", "A");
+      await symlink(path.join(outside, "target.txt"), path.join(dir, "dangling"));
+      await expect(fx.write(path.join(dir, "dangling"), "x")).rejects.toThrow();
+      await writeFile(path.join(outside, "real.txt"), "keep");
+      await symlink(path.join(outside, "real.txt"), path.join(dir, "file-link"));
+      await expect(fx.write(path.join(dir, "file-link"), "x")).rejects.toThrow();
+      expect(await readFile(path.join(outside, "real.txt"), "utf8")).toBe("keep");
+      expect(await stat(path.join(outside, "target.txt")).then(() => true, () => false)).toBe(false);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+  test("a relative gitdir that leaves the root is refused", async () => {
+    const w = await world();
+    const fx = makeFixture(w, (t) => t);
+    const link = path.join(fx.memory("alpha", "A"), ".git");
+    await mkdir(path.dirname(link), { recursive: true });
+    await writeFile(link, "gitdir: ../../../../../../../../../../../etc\n");
+    await expect(fx.admin("alpha", "A")).rejects.toThrow();
+  });
+});
+
+describe("thread list view", () => {
+  const r = (stdout: string, code = 0) => ({ code, stdout, stderr: "" });
+  test("rows are counted from the JSON listing", () => {
+    expect(judgeView(r('[{"id":"a","status":"open"},{"id":"b","status":"open"}]'), 2)).toEqual({ listed: 2 });
+    expect(judgeView(r("[]"), 0)).toEqual({ listed: 0 });
+  });
+  test("a failed listing, unreadable output or no rows for a non-empty project is a failure", () => {
+    expect(judgeView(r("", 1), 2)).toMatchObject({ kind: "exit" });
+    expect(judgeView(r("not json"), 2)).toMatchObject({ kind: "parse" });
+    expect(judgeView(r('[{"x":1}]'), 1)).toMatchObject({ kind: "parse" });
+    expect(judgeView(r("[]"), 3)).toMatchObject({ kind: "no-rows" });
+  });
+});
+
+describe("scenario helpers", () => {
+  const step = (code: number, stdout: string): Step => ({ label: "", machine: "A", command: "", seq: 0, code, stdout, stderr: "" });
+  test("a prefix is the first five characters", () => expect(prefixOf("jh257abcdef")).toBe("jh257"));
+  test("doctor is no worse when it has the same exit and no new warning", () => {
+    const base = step(1, "FAIL  a: x\nWARN  b: y\n");
+    expect(issueLines(base.stdout)).toEqual(["FAIL  a: x", "WARN  b: y"]);
+    expect(noWorseThan(base, step(1, "FAIL  a: x\n"))).toBe(true);
+    expect(noWorseThan(base, step(1, "FAIL  a: x\nWARN  c: z\n"))).toBe(false);
+    expect(noWorseThan(base, step(0, "FAIL  a: x\n"))).toBe(false);
+  });
+  test("timing groups the activity by day bucket and the scenarios apart", () => {
+    const start = "2026-01-05T09:00:00Z";
+    const op = (day: number, phase: string, ms: number) => ({ phase, args: ["sync", "p"], now: new Date(Date.parse(start) + day * 86_400_000).toISOString(), ms }) as never;
+    expect(bucketOf(0)).toBe("days 1-5");
+    expect(bucketOf(5)).toBe("days 6-10");
+    expect(bucketOf(25)).toBe("days 21-30");
+    const t = timingByDay([op(0, "activity", 10), op(1, "activity", 30), op(7, "activity", 5), op(2, "scenario:x", 8), op(2, "setup", 1)], start);
+    expect(t["days 1-5"].sync).toEqual({ n: 2, medianMs: 20, maxMs: 30 });
+    expect(t["days 6-10"].sync.n).toBe(1);
+    expect(t.scenarios.sync.n).toBe(1);
+    expect(Object.keys(t)).toHaveLength(3);
   });
 });

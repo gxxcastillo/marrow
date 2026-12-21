@@ -1,5 +1,6 @@
 // Bounding the run (measure, estimate, scale once) and checking the model against the vault at the end.
 import { Executor, type Env } from "./activity";
+import type { MachineName } from "./cli";
 import { countOps, generateCalendar, type CalDay, type OpType } from "./calendar";
 import { Model } from "./model";
 import { median } from "./probe";
@@ -18,7 +19,7 @@ export interface ScaleRecord {
 
 const COMMAND_OF: Record<OpType, string | null> = {
   create: "thread create", close: "thread close", reparent: "thread set", blocker: "thread set", rename: "thread rename",
-  sync: "sync", status: "status", doctor: "doctor", refresh: "refresh", bodyEdit: null, plan: null, state: null,
+  sync: "sync", status: "status", doctor: "doctor", refresh: "refresh", bodyEdit: null, plan: null, state: null, scenario: null,
 };
 const FIXED: OpType[] = ["sync", "status", "doctor", "refresh"];
 const ILLEGAL_AFTER: OpType[] = ["close", "reparent", "blocker"]; // each may be followed by a refused call
@@ -56,9 +57,9 @@ function estimate(calendar: CalDay[], cost: Record<string, number>, profile: Pro
 // Generates the calendar. `fixedScale` sets the creation-rate factor directly. Otherwise, if the
 // estimated cost exceeds the budget, the calendar is regenerated once with the creation rates
 // scaled down to fit. Either way the factor is recorded, and a calendar still over budget is an error.
-export function planCalendar(names: string[], profile: Profile, seed: number, days: number, cost: Record<string, number>, fixedScale?: number): { calendar: CalDay[]; scale: ScaleRecord } {
+export function planCalendar(names: string[], profile: Profile, seed: number, days: number, cost: Record<string, number>, fixedScale?: number, extend: (calendar: CalDay[], profile: Profile) => CalDay[] = (c) => c): { calendar: CalDay[]; scale: ScaleRecord } {
   const budgetMs = profile.budgetMinutes * 60_000;
-  let calendar = generateCalendar(names, profile, seed, days);
+  let calendar = extend(generateCalendar(names, profile, seed, days), profile);
   const first = estimate(calendar, cost, profile);
   let factor = 1;
   if (fixedScale !== undefined) {
@@ -71,7 +72,7 @@ export function planCalendar(names: string[], profile: Profile, seed: number, da
     factor = Math.floor((budgetMs * TARGET - first.fixed) / (first.total - first.fixed) / STEP) * STEP;
     if (factor <= 0) throw new Error(`sim: the creation rates would need a factor below ${STEP} to fit ${budgetMs} ms`);
   }
-  if (factor !== 1) calendar = generateCalendar(names, scaled(profile, factor), seed, days);
+  if (factor !== 1) { const sp = scaled(profile, factor); calendar = extend(generateCalendar(names, sp, seed, days), sp); }
   const final = estimate(calendar, cost, profile);
   if (final.total > budgetMs) {
     throw new Error(`sim: estimated ${Math.round(final.total)} ms at scale ${factor} is over the ${budgetMs} ms budget; pass a smaller --scale or fewer days`);
@@ -93,17 +94,19 @@ export interface ProjectCheck {
   countsMatch: boolean;
   idsMatch: boolean;
   fieldMismatches: string[]; // parent, blocker or status differences, by thread id
+  missing: string[]; // model threads the machine does not list
+  extra: string[]; // listed threads the model does not have
   enough: boolean; // the model holds at least the minimum for a project that had creates planned
 }
 
 interface Listed { id: string; status: string; parent: string | null; blocked_by: string[] }
 
 // Compares the model with `thread list --all --json` for each project.
-export async function finalCheck(env: Env, model: Model, now: string, minThreads: Record<string, number> = {}, phase = "check"): Promise<{ checks: ProjectCheck[]; listFailures: string[] }> {
+export async function finalCheck(env: Env, model: Model, now: string, minThreads: Record<string, number> = {}, phase = "check", machine: MachineName = "A"): Promise<{ checks: ProjectCheck[]; listFailures: string[] }> {
   const checks: ProjectCheck[] = [];
   const listFailures: string[] = [];
   for (const project of env.projects) {
-    const r = await env.run(["thread", "list", "--all", "--json", "--project", project], now, phase);
+    const r = await env.run(["thread", "list", "--all", "--json", "--project", project], now, phase, machine);
     let listed: Listed[] = [];
     try {
       listed = JSON.parse(r.stdout);
@@ -111,7 +114,7 @@ export async function finalCheck(env: Env, model: Model, now: string, minThreads
       listFailures.push(`${project}: exit ${r.code}, unparseable output`);
     }
     const open = listed.filter((t) => t.status !== "closed").length;
-    const m = model.counts(project);
+    const m = model.countsAll(project);
     const a = { total: listed.length, open, closed: listed.length - open };
     const modelIds = model.threads(project).map((t) => t.id).sort();
     const actualIds = listed.map((t) => t.id).sort();
@@ -127,6 +130,7 @@ export async function finalCheck(env: Env, model: Model, now: string, minThreads
     }
     checks.push({
       project, model: m, actual: a,
+      missing: modelIds.filter((id) => !byId.has(id)), extra: actualIds.filter((id) => !modelIds.includes(id)),
       countsMatch: m.total === a.total && m.open === a.open && m.closed === a.closed,
       idsMatch: modelIds.join("\n") === actualIds.join("\n"), fieldMismatches, enough: m.total >= (minThreads[project] ?? 0),
     });

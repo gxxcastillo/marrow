@@ -57,8 +57,12 @@ export interface CliOptions {
   stdin?: string;
 }
 
-export function spawnEnv(world: World, machine: MachineName, now: string): Record<string, string> {
+// The seed for one spawn: the world seed mixed with the op number, so every op draws its own stream.
+export const randomSeed = (world: World, seq: number): number => (Math.imul(world.seed ^ 0x9e3779b9, 0x85ebca6b) + Math.imul(seq + 1, 0xc2b2ae35)) >>> 0;
+
+export function spawnEnv(world: World, machine: MachineName, now: string, seq = world.ops.length): Record<string, string> {
   return {
+    SIM_RANDOM: String(randomSeed(world, seq)),
     PATH: world.binDir,
     HOME: world.homeDir,
     MARROW_HOME: world.machines[machine].home,
@@ -85,6 +89,9 @@ export function normalize(world: World, text: string): string {
     .replaceAll(world.root, "<root>")
     // `status` truncates long paths, which leaves only a piece of the random temp directory name.
     .replace(/(?:\.{3})?\S*?arrow-test-\w+/g, "<root>")
+    .replace(/\.{3}[\w-]+(?=\/(?:machine-b\/)?dev\/)/g, "<root>")
+    // Temp file names carry the process id of the command.
+    .replace(/(\.tmp-[^\s']*?)-\d+-[0-9a-f]{8}\b/g, "$1-<pid>-<hash>")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
     // A hash has at least one digit, so words such as "defaced" stay.
     .replace(/\b(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}\b/g, "<hash>");

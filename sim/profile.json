@@ -17,6 +17,7 @@
   "plansPerWeek": [1, 2],
   "doctorEveryDays": 7,
   "refreshEveryDays": 7,
+  "machineB": { "projectsMin": 2, "projectsMax": 3, "everyNthWorkingDay": 2, "sessionOffsetSec": 18000, "projectProbability": 0.85, "createsPerSession": 1.5, "doctorEveryBDays": 3 },
   "roles": {
     "veryActive": { "createsPerActiveDay": 5, "activeProbability": 1 },
     "steady": { "createsPerActiveDay": 2.2, "activeProbability": 0.9 },

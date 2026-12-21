@@ -1,6 +1,8 @@
 // Ground truth: every thread the sim creates, tracked by a stable key. The real id changes on
 // rename, so parents and blockers refer to keys. A thread's dependencies are its blockers and its
 // children (a parent waits on its children), and that graph must stay acyclic.
+import type { MachineName } from "./cli";
+
 export interface ModelThread {
   key: string;
   id: string; // current id
@@ -9,6 +11,12 @@ export interface ModelThread {
   blockers: string[]; // keys
   status: "open" | "closed";
   createdDay: number;
+  createdOn: MachineName;
+  changedOn: MachineName; // the machine of the last change the sim made
+  changedDay: number;
+  seen: MachineName[]; // machines whose checkout should list this thread after their last sync
+  pushed: boolean; // the thread reached the shared origin
+  scenario?: string; // set on threads a scenario made; they stay out of the busy-month totals
 }
 
 export interface IllegalCase {
@@ -42,8 +50,11 @@ export class Model {
     return [...this.byProject.keys()];
   }
 
-  add(project: string, t: Omit<ModelThread, "key" | "status">): ModelThread {
-    const thread: ModelThread = { ...t, key: `t${++this.seq}`, status: "open" };
+  add(project: string, t: { id: string; title: string; parent: string | null; blockers: string[]; createdDay: number }, machine: MachineName = "A", scenario?: string): ModelThread {
+    const thread: ModelThread = {
+      ...t, key: `t${++this.seq}`, status: "open", createdOn: machine, changedOn: machine, changedDay: t.createdDay, seen: [machine], pushed: false,
+      ...(scenario ? { scenario } : {}),
+    };
     if (!this.byProject.has(project)) this.byProject.set(project, new Map());
     this.byProject.get(project)!.set(thread.key, thread);
     return thread;
@@ -107,10 +118,26 @@ export class Model {
     return out;
   }
 
-  counts(project: string): { total: number; open: number; closed: number } {
+  touch(t: ModelThread, machine: MachineName, day: number): void {
+    t.changedOn = machine;
+    t.changedDay = day;
+  }
+  // A successful sync by `machine`: its own threads reach the origin, and it sees everything there.
+  markSynced(project: string, machine: MachineName): void {
     const list = this.threads(project);
-    const open = list.filter((t) => t.status === "open").length;
-    return { total: list.length, open, closed: list.length - open };
+    for (const t of list) if (t.seen.includes(machine)) t.pushed = true;
+    for (const t of list) if (t.pushed && !t.seen.includes(machine)) t.seen.push(machine);
+  }
+  visible(project: string, machine: MachineName): ModelThread[] {
+    return this.threads(project).filter((t) => t.seen.includes(machine));
+  }
+
+  // Busy-month threads only: the ones a scenario made are counted by countsAll.
+  counts(project: string): { total: number; open: number; closed: number } {
+    return countOf(this.threads(project).filter((t) => !t.scenario));
+  }
+  countsAll(project: string): { total: number; open: number; closed: number } {
+    return countOf(this.threads(project));
   }
   // Ids of open threads whose blockers are all closed.
   readyIds(project: string): string[] {
@@ -120,4 +147,9 @@ export class Model {
       .map((t) => t.id)
       .sort();
   }
+}
+
+function countOf(list: ModelThread[]): { total: number; open: number; closed: number } {
+  const open = list.filter((t) => t.status === "open").length;
+  return { total: list.length, open, closed: list.length - open };
 }

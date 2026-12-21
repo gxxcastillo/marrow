@@ -2,11 +2,13 @@
 
 A harness that drives the real `bin/marrow` against a throwaway world. It builds the world,
 the call wrapper, the guard and the clock. Nothing here touches the real vault, real
-projects, the real remote, `gh` or `marrow publish`. No clock or random seam exists in `src/`.
+projects, the real remote, `gh` or `marrow publish`. No clock or random seam exists in `src/`; the preload
+`clock.ts` supplies both.
 
 ```
 bun run sim -- --days <N> --seed <S> [--out <file>] [--no-probe] [--keep]
                 [--profile <file>] [--scale <f>] [--calendar-only] [--no-activity]
+                [--no-scenarios] [--scenario-days name=day,...]
 bun test sim
 ```
 
@@ -15,6 +17,10 @@ probe world. `--keep` leaves the temp roots in place. `--profile` reads rates fr
 file (default `profile.json`). `--scale` fixes the creation-rate factor (otherwise it is measured, see below), so the calendar
 does not depend on how fast the machine is. `--calendar-only` generates and executes the calendar against a
 dry environment with no spawns and no world. `--no-activity` runs setup and probes only.
+`--no-scenarios` leaves out the collision and fault scenarios (machine B still works).
+`--scenario-days collision=2,readonly=3` pins scenarios to days; names are `collision`, `readonly`,
+`duplicate-note`, `corrupt-index`, `stale-stamp`, `divergent`. Without it the seed picks one
+working day per scenario.
 The process exits 0 only if every setup call exited 0, every preload probe passed and the
 final model check matched. Unexpected non-zero exits during activity are listed, not fatal.
 
@@ -26,7 +32,7 @@ final model check matched. Unexpected non-zero exits during activity are listed,
 | `world.ts` | builds the world and runs setup (attach on both machines, one sync each) |
 | `cli.ts` | `cli()` wrapper, types, spawn environment, log normalization |
 | `guard.ts` | `assertSafe`, called by `cli()` before every spawn |
-| `clock.ts` | preload that freezes `Date` at `SIM_NOW` |
+| `clock.ts` | preload that freezes `Date` at `SIM_NOW` and seeds `crypto.getRandomValues` from `SIM_RANDOM` |
 | `probe.ts` | spawn-cost statistics and preload-coverage probes |
 | `rng.ts` | seeded random source (mulberry32) |
 | `profile.json`, `profile.ts` | the rates of a busy month, validation, `scaled()` |
@@ -36,6 +42,17 @@ final model check matched. Unexpected non-zero exits during activity are listed,
 | `plan.ts` | calibration, cost estimate, one-time scale-down, final model check |
 | `drive.ts` | runs calibration, calendar and check; `--calendar-only` entry |
 | `env.ts` | real environment (calls `cli()`) and dry environment |
+| `calendar-b.ts` | machine B's sessions and the scenario schedule |
+| `fleet.ts` | which machine is behind the origin, per project |
+| `classify.ts` | known non-zero exits (bare doctor FAIL, push of other branches rejected) |
+| `reconcile.ts` | runs the git steps `sync` printed in its refusal, in order, and records them |
+| `conflict.ts` | keeps both sides of a conflicted file and later checks every line is still there |
+| `view.ts` | judges a `thread list --json` result against the model |
+| `fixture.ts` | guarded file, permission and git access inside the world, for the scenarios |
+| `scenario-ctx.ts`, `scenarios.ts` | step recording and the scenario dispatcher |
+| `collision.ts` | same-day id collision |
+| `faults.ts`, `faults-sync.ts` | read-only `threads/`, duplicate note, corrupt index, stale stamp, divergent edits |
+| `timing.ts`, `report.ts` | per-command times by day bucket, console summary of the two-machine part |
 | `sim.test.ts` | guard, determinism, clock, profile, calendar, model and dry-run tests |
 
 ## World
@@ -86,6 +103,7 @@ built from scratch, not inherited:
 
 The returned record carries the raw stdout and stderr. The logged record is normalized: the
 temp root (also as truncated by `status`) becomes `<root>`, UUIDs `<uuid>`, hashes `<hash>`,
+the process id in temp file names `<pid>`,
 and thread ids `<tN>` in order of creation (ids are random, and `thread rename` keeps the
 label). `thread list` output is logged sorted. Two runs of a seed compare equal once `ms` is
 dropped (`withoutWallTime`).
@@ -110,13 +128,25 @@ runner's own `MARROW_HOME` if set. All comparisons use realpath of the longest e
 `Date.now()` and `Date()` return it; calls with arguments and `Date.parse`/`Date.UTC` are
 unchanged. The clock is frozen for the whole call, so a clock-polling wait in `src/` would hang under the sim. File mtimes and wall time stay real. Spawned `git` follows the `GIT_*_DATE` pair.
 
+### Random
+
+`SIM_RANDOM` (an integer) replaces `crypto.getRandomValues` with a mulberry32 stream. Each
+spawn gets its own seed from the world seed and its op number (`randomSeed` in `cli.ts`), so a
+thread id's random suffix repeats for a seed and an op sequence. `crypto.randomUUID` is left
+alone: it only names lock, temp and backup files, and the log normalizes those. Without this
+the collision scenario would find a different id on every run.
+
 ## Log
 
-`{ seed, days, bun, ops, summary, spawnCost, preloadCoverage, probeOps, wallMs }`.
+`{ seed, days, bun, ops, summary, spawnCost, preloadCoverage, probeOps, timing, wallMs }`.
 
-- `ops`: the setup calls (10 attaches, 2 syncs), then the activity calls.
+- `ops`: the setup calls (10 attaches, 2 syncs), then the activity and scenario calls, each with its
+  machine and phase (`activity`, `scenario:<name>`, `final-sync`, `check`).
+- `timing`: median and maximum wall time per command for days 1-5, 6-10, 11-20 and 21-30 of the
+  activity, plus the scenario calls. Wall times vary, so it is not compared.
 - `activity`: roles, scale record, per-project thread counts, CLI calls by command, hand edits
-  (count, by kind, list), unexpected non-zero exits, expected failures and the model check.
+  (count, by kind, list), unexpected non-zero exits, expected failures, the model check on
+  machine A, `twoMachine` (below) and `scenarios`.
 - Determinism covers `ops` only. `probeOps` is not deterministic: the doctor probe uses the real
   now plus 45 days.
 - `probeOps`: the probe world's calls. It is a second world built from the same seed, with
@@ -139,8 +169,8 @@ unchanged. The clock is frozen for the whole call, so a clock-polling wait in `s
 
 ## Activity
 
-After setup the run simulates `--days` days on machine A from 2026-01-05 (a Monday). Machine B
-is unused. Rates live in `profile.json`:
+After setup the run simulates `--days` days from 2026-01-05 (a Monday). Machine A follows the
+busy-month rates; machine B follows `machineB` (below). Rates live in `profile.json`:
 
 - Working weekdays, sessions per active day, creates per active day by role, close rate and
   window, and per-create rates for parent, blocker, body, reparent, rename, blocker change
@@ -160,6 +190,86 @@ set, and parent and blocker fields.
 Hand edits are file writes, not CLI calls: `current-state.md` rewritten with a real stamp
 (`As of <date> (@<short head> + ...)`, or `@no-HEAD` for the bare container), plan files, and
 appended text in a thread file. They are counted separately from CLI calls in `activity`.
+
+### Machine B
+
+Machine B works on 2 or 3 of the projects (chosen by the seed) on every second working day, 5 hours
+after A's session starts: creates, closes and edits as A does, a state edit and a `sync` per
+project, then `status`, and `doctor` every third B day (`machineB` in `profile.json`). B draws
+from its own random stream, so A's calendar is the same with or without B.
+
+Both machines sync through the shared origin. `Fleet` records which machine is behind per project.
+A machine that is behind runs `sync <project>` before its next operation on that project. The model
+keeps, per thread, the machine that created and last changed it, whether it reached the origin,
+and which machines have seen it, so after each sync on B the thread listing is compared with
+what the model says B should hold (`twoMachine.viewMismatches`). The listing is `thread list --all
+--json`. A non-zero exit, output that is not a list of threads, or no rows for a project the model
+says has threads is a view failure (`twoMachine.viewFailures`), not a pass.
+
+`sync` does not merge. It fast-forwards a clean checkout that is behind. With local changes and a
+moved origin it refuses and prints manual git steps (stash, `merge --ff-only`, `stash pop`).
+The sim runs exactly the `git` lines the refusal printed, in order, through the guarded git of
+the world (`twoMachine.reconciles`). `git stash` saves nothing when the only local changes are
+untracked files, although `sync` counts them as local changes. The sim records that as an event
+and skips the printed `stash pop`. A pop that conflicts is settled by removing the marker lines, so
+both sides stay; the stash is dropped only when this run created it and the conflicts are
+resolved. A step that fails without a conflict is recorded as a reconcile failure and drops
+nothing. A conflict or merge still open is recorded as blocked, and `sync` is not run over it.
+After the next sync, every line either side added to a conflicted file must still be in the
+file; the others are listed as content losses. `refresh` leaves a checkout dirty, so a later
+`sync` on the other machine often needs this.
+
+`sync <project>` fetches and pushes every attached branch on the machine but fast-forwards only the
+named one. After the other machine pushed another project, the push of that branch is rejected as
+non-fast-forward, `sync` prints `push: ERROR` and exits 1, although the named project was pushed.
+`classify.ts` treats such a sync as expected only when the output has exactly one `push: ERROR`
+line, no other WARN or ERROR line (a `fetch:` warning included), only non-fast-forward
+rejections, and none of them is the project's own branch. The branch is read from the project's
+checkout (`git rev-parse --abbrev-ref HEAD`). These are listed under `expectedFailures`; anything
+else is unexpected.
+
+After the 30-day calendar, both machines and A again run `sync` for every project (phase
+`final-sync`). The run then checks that every model thread is listed exactly once on each
+machine (`twoMachine.everyThreadOnBoth`, `losses` with project, id, day, creating machine and seed)
+and repeats the model comparison on B (`twoMachine.checkB`). The final check on A decides the
+exit code.
+
+The run's own exit code does not depend on losses, unexpected exits, view mismatches, view
+failures, reconcile failures, content losses or unhealthy scenarios. The summary prints each with a
+`!!!` line and the log records it, so a report can count them.
+
+### Scenarios
+
+One working day per scenario (`scenarioDays`, or `--scenario-days`), at 10 hours after the start of
+the day. Each scenario records `baseline` (doctor and status before), `observed` (every command
+with exit code, stdout and stderr), `recovery`, `healthy` and `checks`. Scenario threads are
+tagged and closed again; the busy-month totals leave them out (`twoMachine.scenarioThreads`
+counts them). Faults only touch files inside the temp root, through `fixture.ts`, which runs
+`assertSafe` on every path first. Permissions are restored before the scenario ends.
+
+- `collision`: A creates a thread and syncs. B, which has not pulled, creates threads until one has
+  A's five-character prefix (day prefix plus two digits) or `MAX_ATTEMPTS` (300) is reached.
+  B's `sync` is refused and reconciled. A failed create is kept in `observed`; every cleanup
+  `close` is checked, and a failed close or a collision thread left open makes the scenario not
+  healthy. Then `thread show <prefix>`, `thread list`, `doctor` and
+  `status` run on both machines, `thread show` by full id on A, and the extra threads are closed.
+  Checks list lost and duplicated ids.
+- `readonly`: `threads/` is made `555` in one checkout. `thread create`, `thread close`, `thread
+  list`, `doctor`, `sync` and `status` run, then `chmod 755`.
+- `duplicate-note`: the managed note in `AGENTS.md` is duplicated on B. `doctor`, `refresh` and
+  `status` run, then the file is restored.
+- `corrupt-index`: the memory checkout's git index (inside the vault's `worktrees/` directory) is
+  overwritten. `sync`, `status`, `doctor`, `thread list` and `thread create` run, then
+  `git read-tree HEAD`.
+- `stale-stamp`: three empty commits in the parent repo past `current-state.md`'s stamp.
+  `sync` and `status` run, then the stamp is rewritten.
+- `divergent`: both machines append to the same thread body. A syncs, B's `sync` is refused, the
+  printed steps leave conflict markers, `thread list`, `thread show`, `doctor` and `status` run, then
+  the markers are removed, keeping both edits, and both machines sync until their bodies match.
+
+`healthy` is true when `doctor` is no worse than before (same exit, no new WARN or FAIL line), the
+repair commands exited 0, and the machines agree. A baseline `doctor` already exits 1 on the bare
+project and warns about stale managed notes, so "no worse" compares against that.
 
 ### Calibration and scale
 
@@ -183,7 +293,8 @@ through the factor.
 
 `doctor` exits 1 on the bare container because the parent-ignore check cannot pass there. It is
 listed under expected failures only for exit 1, with empty stderr, and every FAIL line exactly
-`FAIL  <bare project>: parent repo (<path>) does not ignore .agents`. Any other non-zero exit is
+`FAIL  <bare project>: parent repo (<path>) does not ignore .agents`. A `sync <project>` that exits 1
+only because other projects' branches were rejected on push is expected too (see Machine B). Any other non-zero exit is
 listed under `activity.unexpected` and printed in the summary under `!!! UNEXPECTED`; the process
 still exits 0 for them.
 
