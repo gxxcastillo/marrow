@@ -31,3 +31,18 @@ export function printTwoMachine(act: ActivityLog, timing?: Timing): void {
   for (const c of t.checkB?.checks ?? []) console.log(`check B ${c.countsMatch && c.idsMatch && c.fieldMismatches.length === 0 ? "ok  " : "MISS"} ${c.project}: model ${JSON.stringify(c.model)} vs list ${JSON.stringify(c.actual)}${c.missing.length ? `, ${c.missing.length} missing` : ""}${c.extra.length ? `, ${c.extra.length} extra` : ""}`);
   for (const [bucket, cmds] of Object.entries(timing ?? {})) console.log(`timing ${bucket}: ${Object.entries(cmds).map(([k, v]) => `${k} ${v.medianMs}ms x${v.n}`).join(", ")}`);
 }
+
+// The end-of-day invariant checks: one line per check, then each break with its day.
+export function printInvariants(act: ActivityLog): void {
+  const breaks = act.daily.flatMap((d) => d.breaks);
+  const by = new Map<string, number>();
+  for (const b of breaks) by.set(b.invariant, (by.get(b.invariant) ?? 0) + 1);
+  console.log(`!!! invariant breaks: ${breaks.length}${breaks.length ? ` ${JSON.stringify(Object.fromEntries(by))}` : ""}; days checked ${act.daily.length}, checks ${Math.round(act.daily.reduce((n, d) => n + d.ms, 0))} ms`);
+  const seen = new Set<string>();
+  for (const b of breaks) {
+    const k = `${b.invariant}|${b.machine}|${b.project}|${b.detail}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    console.log(`  BREAK first on day ${b.day}${b.machine ? ` ${b.machine}` : ""} ${b.invariant}${b.project ? ` ${b.project}` : ""}: ${b.detail.slice(0, 160)}${b.known ? ` [${b.known}]` : ""}`);
+  }
+}

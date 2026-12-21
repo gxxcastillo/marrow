@@ -6,6 +6,7 @@ import { addMachineB, addScenarios, scenarioDays, type ScenarioName } from "./ca
 import type { MachineName } from "./cli";
 import { dryEnv } from "./env";
 import { Fleet } from "./fleet";
+import { dailyChecks, type DayRecord } from "./invariants";
 import { Model } from "./model";
 import type { ContentLoss } from "./conflict";
 import type { Reconcile } from "./reconcile";
@@ -13,6 +14,7 @@ import { finalCheck, measureCosts, planCalendar, type ProjectCheck, type ScaleRe
 import { DEFAULT_PROFILE, type Profile } from "./profile";
 import { runScenario } from "./scenarios";
 import type { ScenarioResult } from "./scenario-ctx";
+import { Tracker, observe } from "./tracker";
 import { NAMES } from "./world";
 
 export interface Loss { machine: MachineName; project: string; id: string; createdDay: number; createdOn: MachineName; seed: number }
@@ -40,6 +42,7 @@ export interface ActivityLog {
   check?: { allMatch: boolean; checks: ProjectCheck[]; listFailures: string[] };
   twoMachine: TwoMachine;
   scenarios: ScenarioResult[];
+  daily: DayRecord[]; // the end-of-day invariant checks, one record per simulated day (empty without a real world)
 }
 
 export interface ScenarioOptions { enabled: boolean; days?: Partial<Record<ScenarioName, number>> }
@@ -49,7 +52,10 @@ const allMatch = (r: { checks: ProjectCheck[]; listFailures: string[] }): boolea
 
 // Calibrates, plans the calendar (scaling once if needed), runs it and checks the model.
 // `check` is false for the dry environment, which has no vault to compare with.
-export async function runActivity(env: Env, seed: number, days: number, profile: Profile, check: boolean, fixedScale?: number, scn: ScenarioOptions = { enabled: true }): Promise<ActivityLog> {
+export async function runActivity(env0: Env, seed: number, days: number, profile: Profile, check: boolean, fixedScale?: number, scn: ScenarioOptions = { enabled: true }): Promise<ActivityLog> {
+  const tracker = new Tracker();
+  const checks = !env0.dry && env0.fx !== undefined;
+  const env = checks ? observe(env0, tracker) : env0;
   const model = new Model();
   const fleet = new Fleet();
   const exs: Record<MachineName, Executor> = {
@@ -66,11 +72,14 @@ export async function runActivity(env: Env, seed: number, days: number, profile:
   const minThreads = Object.fromEntries([...planned].map((p) => [p, profile.minThreadsPerProject]));
   const scenarios: ScenarioResult[] = [];
   const touchedByB = new Set(calendar.flatMap((d) => d.ops.filter((o) => o.machine === "B" && o.project).map((o) => o.project as string)));
+  const daily: DayRecord[] = [];
   for (const d of calendar) {
     for (const op of d.ops) {
       if (op.type !== "scenario") { await exs[op.machine ?? "A"].exec(op, d.day); continue; }
-      if (env.fx) scenarios.push(await runScenario(op.scenario as ScenarioName, d.day, op.offsetSec, seed, env, model, fleet, exs));
+      if (env.fx) { scenarios.push(await runScenario(op.scenario as ScenarioName, d.day, op.offsetSec, seed, env, model, fleet, exs)); tracker.scenario(scenarios[scenarios.length - 1].project); }
     }
+    const machines: MachineName[] = ["A", "B"]; // B is attached at setup, so it is checked every day
+    if (checks) daily.push(await dailyChecks({ env, model, fleet, tracker, day: d.day, machines, scenarios, reconciles: [...exs.A.reconciles, ...exs.B.reconciles] }));
   }
   // The last syncs: A pushes, B pulls and pushes, A pulls. After them every checkout should list every thread.
   const end = new Date(Date.parse(env.start) + days * 86_400_000 + 20 * 3600_000).toISOString().replace(".000Z", "Z");
@@ -106,7 +115,7 @@ export async function runActivity(env: Env, seed: number, days: number, profile:
       everyThreadOnBoth: result && resultB ? losses.length === 0 && contentLosses.length === 0 && [...result.checks, ...resultB.checks].every((c) => c.idsMatch) : null,
       scenarioThreads: extra,
     },
-    scenarios,
+    scenarios, daily,
   };
 }
 

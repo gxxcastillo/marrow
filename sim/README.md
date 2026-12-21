@@ -8,7 +8,8 @@ projects, the real remote, `gh` or `marrow publish`. No clock or random seam exi
 ```
 bun run sim -- --days <N> --seed <S> [--out <file>] [--no-probe] [--keep]
                 [--profile <file>] [--scale <f>] [--calendar-only] [--no-activity]
-                [--no-scenarios] [--scenario-days name=day,...]
+                [--no-scenarios] [--scenario-days name=day,...] [--report <dir>]
+bun sim/summarize.ts --out <dir> <log.json>...
 bun test sim
 ```
 
@@ -21,6 +22,8 @@ dry environment with no spawns and no world. `--no-activity` runs setup and prob
 `--scenario-days collision=2,readonly=3` pins scenarios to days; names are `collision`, `readonly`,
 `duplicate-note`, `corrupt-index`, `stale-stamp`, `divergent`. Without it the seed picks one
 working day per scenario.
+`--report <dir>` writes `<dir>/report.md` for the run (see Invariants and report).
+`summarize.ts` writes one report from one or more `--out` logs, so seeds 1-3 give one report.
 The process exits 0 only if every setup call exited 0, every preload probe passed and the
 final model check matched. Unexpected non-zero exits during activity are listed, not fatal.
 
@@ -53,6 +56,14 @@ final model check matched. Unexpected non-zero exits during activity are listed,
 | `collision.ts` | same-day id collision |
 | `faults.ts`, `faults-sync.ts` | read-only `threads/`, duplicate note, corrupt index, stale stamp, divergent edits |
 | `timing.ts`, `report.ts` | per-command times by day bucket, console summary of the two-machine part |
+| `ready.ts` | the ready set of a project, computed from the model over the threads one machine has seen |
+| `judge.ts` | reads `doctor`, `status` and `thread list --ready` output |
+| `tracker.ts` | wraps the environment to see sync refusals and scenario days |
+| `invariants.ts` | the five checks run after every simulated day |
+| `analysis.ts` | median, p95, growth windows, thread lifecycle, month cost |
+| `findings.ts` | groups breaks and observed behaviors into distinct problems |
+| `report-md.ts`, `summarize.ts` | render `report.md` from one or more logs |
+| `invariants.test.ts` | unit tests for the files above |
 | `sim.test.ts` | guard, determinism, clock, profile, calendar, model and dry-run tests |
 
 ## World
@@ -144,6 +155,7 @@ the collision scenario would find a different id on every run.
   machine and phase (`activity`, `scenario:<name>`, `final-sync`, `check`).
 - `timing`: median and maximum wall time per command for days 1-5, 6-10, 11-20 and 21-30 of the
   activity, plus the scenario calls. Wall times vary, so it is not compared.
+- `activity.daily`: one record per simulated day with the invariant results (see below).
 - `activity`: roles, scale record, per-project thread counts, CLI calls by command, hand edits
   (count, by kind, list), unexpected non-zero exits, expected failures, the model check on
   machine A, `twoMachine` (below) and `scenarios`.
@@ -261,8 +273,8 @@ counts them). Faults only touch files inside the temp root, through `fixture.ts`
 - `corrupt-index`: the memory checkout's git index (inside the vault's `worktrees/` directory) is
   overwritten. `sync`, `status`, `doctor`, `thread list` and `thread create` run, then
   `git read-tree HEAD`.
-- `stale-stamp`: three empty commits in the parent repo past `current-state.md`'s stamp.
-  `sync` and `status` run, then the stamp is rewritten.
+- `stale-stamp`: three empty commits in the parent repo past `current-state.md`'s stamp, dropped again with `git reset --soft` to the SHA recorded before the commits (only if all three succeeded; otherwise the scenario is not healthy) before the stamp is rewritten (B's parent repo never gets them).
+  `sync` and `status` run before that.
 - `divergent`: both machines append to the same thread body. A syncs, B's `sync` is refused, the
   printed steps leave conflict markers, `thread list`, `thread show`, `doctor` and `status` run, then
   the markers are removed, keeping both edits, and both machines sync until their bodies match.
@@ -318,3 +330,60 @@ split, ids, parent, blockers and status. A project with creates planned must als
 Hand edits go through `Env.write`, which refuses any path outside the temp root (`..` and
 symlinks resolved). The parent's HEAD for the state stamp is read with the wrapper `git` under the
 spawn environment, not the runner's.
+
+## Invariants and report
+
+After each simulated day, at 22:00 of that day, the run makes read-only calls on both machines
+(phase `invariant`) and checks five things. They run only against the real world, not the dry
+environment. The cost is about 1 to 3 s per day.
+
+| Invariant | Holds when |
+| --- | --- |
+| `doctor` | `doctor` prints no WARN or FAIL line except the two environment warnings (`gh not available; skipped origin visibility check`, `bin/marrow is not on PATH`) |
+| `ready` | `thread list --ready --json` lists exactly the ready set over the threads that machine has seen (blockers and children outside that set are ignored) |
+| `status` | `status` lists no unavailable project, its summary matches its rows, and a project whose last event was a successful sync with nothing since reads `clean, synced` |
+| `sync-conflict` | the git steps printed by a refused `sync` left no conflicted file |
+| `vault-private` | each vault's remotes are local paths inside the world, and no `publish` call was made |
+
+The ready set is the spec definition (`src/thread-graph.ts`): open, every blocker closed,
+every child closed. A child is any thread whose `parent` is the thread. `model.ts` `readyIds`
+ignores children and is not used.
+
+The `ready` comparison is skipped, and counted as skipped, only when the machine's view of a thread
+is unknown: a thread it has seen was last changed on the other machine and that change has not
+reached it (it is behind the origin, or the other machine has not synced), or a scenario left the
+checkout untrusted until its next sync. Otherwise the listing is compared, even when the machine
+has not seen every thread. `sync-conflict` counts the refused syncs reconciled that day.
+The `doctor` check is skipped for a machine on a day
+when a fault scenario ran and was not repaired (`healthy` false). Other days are checked.
+The `doctor` check counts the bare container's FAIL as a break and attributes it to the known
+bug (the parent-ignore check cannot pass in a bare container). It counts the stale
+working-memory block WARN too: that block depends on whether thread record files exist, so it is
+stale after a project's first thread file exists until `refresh` runs.
+
+Two facts are recorded without being a break: a `refresh` that left a checkout dirty
+(`dirty-after-refresh`) and each refused `sync` with the changes seen since the last sync
+(`refused-sync`). They feed the findings.
+
+Day numbers in breaks and findings are zero-based: day 0 is 2026-01-05. Growth windows use the
+one-based labels "days 1-5", "days 6-10", then windows ending at day 5, 10, 20 and 30 (or at the
+last day if the run is shorter), and show the median of each command in the window and the
+thread count at its last day. The final syncs after the last day are in the totals and in no
+window. No sampling is done. Both machines are checked every day.
+
+`report.md` has these sections:
+
+- Invariants: one PASS, FAIL or NOT CHECKED line per invariant with compared and skipped counts and share, break count,
+  the first seed and day and a one-line cause. Breaks are grouped by cause below it.
+- Collision and fault results.
+- What a month costs per project: the count of CLI calls, wall time and hand edits per
+  project, per seed. It counts the activity-phase `thread` commands with `--project`, `sync
+  <project>`, and an equal share of the fleet-wide `status`, `doctor` and `refresh` calls, on both
+  machines. The harness's own `thread list` calls and the daily invariant calls are left out.
+- Command timing and growth: count, median and p95 (nearest rank) per command, then the growth
+  table and the CLI calls and hand edits per thread lifecycle.
+- Findings: one entry per distinct marrow problem, with seeds, days, command, observed
+  output and why it is a problem. Observed output is the normalized text from the log.
+
+Unexpected exits, losses, view mismatches, unhealthy scenarios and invariant breaks print `!!!`
+lines and are in the log. None changes the exit code.

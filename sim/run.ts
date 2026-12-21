@@ -1,4 +1,4 @@
-// Entry point: `bun run sim -- --days N --seed S [--out file] [--no-probe] [--keep]`.
+// Entry point: `bun run sim -- --days N --seed S [--out file] [--report dir] [--no-probe] [--keep]`.
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,7 +9,8 @@ import { SCENARIOS, type ScenarioName } from "./calendar-b";
 import { runActivity, runCalendarOnly, type ActivityLog, type ScenarioOptions } from "./drive";
 import { realEnv } from "./env";
 import { DEFAULT_PROFILE, validateProfile, type Profile } from "./profile";
-import { printTwoMachine } from "./report";
+import { printInvariants, printTwoMachine } from "./report";
+import { writeReport } from "./summarize";
 import { timingByDay, type Timing } from "./timing";
 import { START, buildWorld, setupWorld } from "./world";
 
@@ -72,7 +73,7 @@ if (import.meta.main) {
   const { values } = parseArgs({
     args: Bun.argv.slice(2).filter((a) => a !== "--"),
     options: {
-      days: { type: "string", default: "1" }, seed: { type: "string", default: "1" }, out: { type: "string" },
+      days: { type: "string", default: "1" }, seed: { type: "string", default: "1" }, out: { type: "string" }, report: { type: "string" },
       profile: { type: "string" }, scale: { type: "string" }, "calendar-only": { type: "boolean", default: false }, "no-activity": { type: "boolean", default: false },
       "no-scenarios": { type: "boolean", default: false }, "scenario-days": { type: "string" }, "no-probe": { type: "boolean", default: false }, keep: { type: "boolean", default: false },
     },
@@ -81,7 +82,7 @@ if (import.meta.main) {
   const seed = Number(values.seed);
   const scale = values.scale === undefined ? undefined : Number(values.scale);
   if (!Number.isInteger(days) || days < 1 || !Number.isInteger(seed) || (scale !== undefined && !(scale > 0))) {
-    console.error("usage: bun run sim -- --days <N>=1> --seed <int> [--out <file>] [--profile <file>] [--scale <f>] [--calendar-only] [--no-activity] [--no-scenarios] [--scenario-days name=day,...] [--no-probe] [--keep]");
+    console.error("usage: bun run sim -- --days <N>=1> --seed <int> [--out <file>] [--report <dir>] [--profile <file>] [--scale <f>] [--calendar-only] [--no-activity] [--no-scenarios] [--scenario-days name=day,...] [--no-probe] [--keep]");
     process.exit(2);
   }
   const pinned: Partial<Record<ScenarioName, number>> = {};
@@ -107,6 +108,10 @@ if (import.meta.main) {
   }
   const log = await runSim({ seed, days, probe: !values["no-probe"], keep: values.keep, activity: !values["no-activity"], profile, scale, scenarios });
   await Bun.write(out, JSON.stringify(log, null, 2) + "\n");
+  if (values.report) {
+    if (log.activity) console.log(`report: ${await writeReport(values.report, [log])}`);
+    else console.log("report: skipped, the run has no activity");
+  }
   const uncovered = (log.preloadCoverage ?? []).filter((c) => !c.covered);
   console.log(`log: ${out}`);
   console.log(`ops: ${log.ops.length}, setup exit codes: ${JSON.stringify(log.summary.exitCodes)}, wall ${log.wallMs} ms`);
@@ -124,6 +129,7 @@ if (import.meta.main) {
     }
     for (const f of act.check?.listFailures ?? []) console.log(`check MISS ${f}`);
     printTwoMachine(act, log.timing);
+    printInvariants(act);
   }
   process.exit(log.summary.allZero && uncovered.length === 0 && (act?.check?.allMatch ?? true) ? 0 : 1);
 }

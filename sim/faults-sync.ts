@@ -20,14 +20,19 @@ export async function runStaleStamp(ctx: ScenarioCtx): Promise<ScenarioResult> {
   await ctx.sync("sync with the probe thread", m);
   const base = await ctx.baseline(m);
   ctx.to("observed");
-  for (let i = 1; i <= 3; i++) await ctx.git(`parent commit ${i} past the stamp`, m, parent, ["commit", "--allow-empty", "-m", `parent work ${i}`]);
+  const head = (await ctx.git("parent HEAD before the commits", m, parent, ["rev-parse", "HEAD"])).stdout.trim();
+  let committed = /^[0-9a-f]{40}$/.test(head);
+  for (let i = 1; i <= 3; i++) if ((await ctx.git(`parent commit ${i} past the stamp`, m, parent, ["commit", "--allow-empty", "-m", `parent work ${i}`])).code !== 0) committed = false;
   const sync = await ctx.sync("sync, stale stamp", m);
   const status = (await ctx.run("status, stale stamp", m, ["status"])).step;
   await ctx.run("doctor, stale stamp", m, ["doctor"]);
   const warned = (sync.stdout + status.stdout).split("\n").filter((l) => /stamp|commits past/.test(l) && l.includes(project)).map(ctx.env.norm ?? ((t) => t));
   ctx.to("recovery");
+  // B's parent repo never gets the three commits, so B's later stamps would read as stale on A.
+  // Reset to the recorded commit, and only when all three commits were made.
+  const dropped = committed ? (await ctx.git("drop the three parent commits, keeping the work tree", m, parent, ["reset", "--soft", head])).code === 0 : false;
   await ctx.ex[m].state(project, ctx.day, ctx.now());
-  ctx.note("repair: current-state.md rewritten with a stamp at the parent HEAD");
+  ctx.note("repair: parent commits dropped, current-state.md rewritten with a stamp at the parent HEAD");
   const synced = await ctx.sync("sync after the new stamp", m);
   const after = (await ctx.run("status after the new stamp", m, ["status"])).step;
   if (probe.id) await ctx.close(m, probe.id);
@@ -35,9 +40,10 @@ export async function runStaleStamp(ctx: ScenarioCtx): Promise<ScenarioResult> {
   const doctorOk = await verifyDoctor(ctx, m, base.doctor);
   const lineBefore = statusLine(base.status, project);
   const lineAfter = statusLine(after, project);
-  ctx.result.healthy = doctorOk && synced.ok && lineAfter === lineBefore;
-  Object.assign(ctx.result.checks, { warnings: warned, statusLineBefore: lineBefore, statusLineDuring: statusLine(status, project), statusLineAfter: lineAfter });
-  ctx.result.summary = `stale stamp in ${project} on A (3 parent commits past it): ${warned.length} warning line(s) in sync and status; status line back to baseline: ${lineAfter === lineBefore}; healthy: ${ctx.result.healthy}`;
+  ctx.result.healthy = doctorOk && synced.ok && lineAfter === lineBefore && dropped;
+  const reason = committed ? (dropped ? "" : "; reset to the recorded commit failed") : "; the parent HEAD could not be read or a parent commit failed, so nothing was reset";
+  Object.assign(ctx.result.checks, { parentCommitsMade: committed, parentReset: dropped, warnings: warned, statusLineBefore: lineBefore, statusLineDuring: statusLine(status, project), statusLineAfter: lineAfter });
+  ctx.result.summary = `stale stamp in ${project} on A (3 parent commits past it): ${warned.length} warning line(s) in sync and status; status line back to baseline: ${lineAfter === lineBefore}; healthy: ${ctx.result.healthy}${reason}`;
   return ctx.result;
 }
 

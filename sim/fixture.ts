@@ -5,10 +5,12 @@ import path from "node:path";
 import type { RunResult } from "./activity";
 import { spawnEnv, type MachineName, type World } from "./cli";
 import { assertInside, assertSafe } from "./guard";
+import { vaultDir } from "../src/git";
 
 export interface Fixture {
   parent(project: string, machine: MachineName): string; // the project directory
   memory(project: string, machine: MachineName): string; // its .agents checkout
+  vault(machine: MachineName): string; // the machine's vault repository
   admin(project: string, machine: MachineName): Promise<string>; // the checkout's git admin dir in the vault
   read(file: string): Promise<string>;
   write(file: string, content: string): Promise<void>;
@@ -37,6 +39,7 @@ export function makeFixture(world: World, normalize: (text: string) => string): 
   };
   return {
     parent,
+    vault: (machine) => inside(vaultDir(world.machines[machine].home)),
     memory: (name, machine) => path.join(parent(name, machine), ".agents"),
     async admin(name, machine) {
       const link = inside(path.join(parent(name, machine), ".agents", ".git"));
