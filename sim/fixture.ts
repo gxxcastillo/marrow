@@ -61,7 +61,7 @@ export function makeFixture(world: World, normalize: (text: string) => string): 
     },
     async git(machine, cwd, args, now) {
       const env = spawnEnv(world, machine, now);
-      assertSafe({ root: world.root, env, cwd, args, projectPaths: world.projects.flatMap((p) => Object.values(p.paths)) });
+      assertSafe({ root: world.root, env, cwd, args, tool: "git", projectPaths: world.projects.flatMap((p) => Object.values(p.paths)) });
       const proc = Bun.spawn([path.join(world.binDir, "git"), ...args], { cwd, env, stdout: "pipe", stderr: "pipe" });
       const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
       return { seq: -1, code, stdout, stderr, ms: 0 };

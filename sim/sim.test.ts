@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, stat, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { cli, normalize, randomSeed, spawnEnv, withoutWallTime, type World } from "./cli";
-import { assertSafe, GuardError } from "./guard";
+import { assertOutputPath, assertSafe, GuardError } from "./guard";
 import { utcDayPrefix } from "./probe";
 import { assignRoles, countOps, generateCalendar, weekdayOf } from "./calendar";
 import { Executor } from "./activity";
@@ -30,6 +30,13 @@ afterEach(async () => {
   for (const w of worlds.splice(0)) await rm(w.root, { recursive: true, force: true });
 });
 
+// One world, built once, for tests that only read it. Tests that run commands or write build their own.
+let shared: World;
+beforeAll(async () => { shared = await buildWorld(1); }, 120_000);
+afterAll(async () => { if (shared) await rm(shared.root, { recursive: true, force: true }); });
+
+const SLOW = 120_000; // every world-building test: dozens of git spawns
+
 async function world(seed = 1): Promise<World> {
   const w = await buildWorld(seed);
   worlds.push(w);
@@ -37,17 +44,17 @@ async function world(seed = 1): Promise<World> {
 }
 
 const guardInput = (w: World) => ({
-  root: w.root, env: spawnEnv(w, "A", w.now), cwd: w.machines.A.projectsRoot, projectPaths: w.projects.flatMap((p) => Object.values(p.paths)),
+  root: w.root, args: ["status"], env: spawnEnv(w, "A", w.now), cwd: w.machines.A.projectsRoot, projectPaths: w.projects.flatMap((p) => Object.values(p.paths)),
 });
 
 describe("guard", () => {
   test("accepts the world it was built for", async () => {
-    const input = guardInput(await world());
+    const input = guardInput(shared);
     expect(() => assertSafe(input)).not.toThrow();
   });
 
   test("refuses MARROW_HOME at the real vault", async () => {
-    const w = await world();
+    const w = shared;
     const input = guardInput(w);
     const realVault = path.join(userInfo().homedir, ".marrow");
     expect(() => assertSafe({ ...input, env: { ...input.env, MARROW_HOME: realVault } })).toThrow(GuardError);
@@ -55,21 +62,21 @@ describe("guard", () => {
   });
 
   test("refuses an unset MARROW_HOME and a HOME outside the root", async () => {
-    const input = guardInput(await world());
+    const input = guardInput(shared);
     const { MARROW_HOME: _unset, ...withoutHome } = input.env;
     expect(() => assertSafe({ ...input, env: withoutHome })).toThrow(/MARROW_HOME is unset/);
     expect(() => assertSafe({ ...input, env: { ...input.env, HOME: userInfo().homedir } })).toThrow(/HOME/);
   });
 
   test("refuses a project path outside the temp root", async () => {
-    const input = guardInput(await world());
+    const input = guardInput(shared);
     const outside = path.join(userInfo().homedir, "dev", "somewhere");
     expect(() => assertSafe({ ...input, projectPaths: [...input.projectPaths, outside] })).toThrow(/outside the temp root/);
     expect(() => assertSafe({ ...input, projectPaths: [path.join(tmpdir(), "elsewhere")] })).toThrow(GuardError);
   });
 
   test("refuses an outside absolute path in args but allows option values", async () => {
-    const w = await world();
+    const w = shared;
     const input = guardInput(w);
     expect(() => assertSafe({ ...input, args: ["attach", path.join(userInfo().homedir, "real")] })).toThrow(/outside the temp root/);
     expect(() => assertSafe({ ...input, args: ["sync", "--project=/etc/passwd"] })).toThrow(GuardError);
@@ -77,19 +84,38 @@ describe("guard", () => {
     expect(() => assertSafe({ ...input, args: ["attach", w.projects[0].paths.A] })).not.toThrow();
   });
 
+  test("the command allowlist refuses publish, update and unknown thread subcommands, for marrow only", () => {
+    const input = guardInput(shared);
+    for (const args of [["publish", "o/r"], ["update"], ["thread", "delete", "x"], ["thread"], []]) {
+      expect(() => assertSafe({ ...input, args })).toThrow(/allowlist/);
+    }
+    for (const args of [["--version"], ["attach", shared.projects[0].paths.A], ["thread", "show", "x", "--json"], ["refresh"], ["doctor"]]) {
+      expect(() => assertSafe({ ...input, args })).not.toThrow();
+    }
+    expect(() => assertSafe({ ...input, tool: "git", args: ["stash"] })).not.toThrow();
+  });
+
+  test("output paths inside a real vault or a .agents directory are refused", () => {
+    expect(() => assertOutputPath(path.join(userInfo().homedir, ".marrow", "out.json"))).toThrow(GuardError);
+    expect(() => assertOutputPath(path.join(tmpdir(), "x", ".agents", "report"))).toThrow(GuardError);
+    expect(() => assertOutputPath(path.join(tmpdir(), "marrow-sim-out", "ok.json"))).not.toThrow();
+  });
+
   test("cli() refuses an outside path argument before spawn and logs nothing", async () => {
     const w = await world();
     await expect(cli(w, "A", ["attach", "/Users/x/real"])).rejects.toThrow(GuardError);
     expect(w.ops.length).toBe(0);
-  });
+  }, SLOW);
 
   test("refuses a PATH where gh is reachable", async () => {
-    const w = await world();
+    const w = shared;
+    const fake = await mkdtemp(path.join(tmpdir(), "sim-fake-bin-"));
     const input = guardInput(w);
-    await Bun.write(path.join(w.root, "fake-bin", "gh"), "#!/bin/sh\n");
-    await chmod(path.join(w.root, "fake-bin", "gh"), 0o755);
-    expect(() => assertSafe({ ...input, env: { ...input.env, PATH: `${path.join(w.root, "fake-bin")}:${input.env.PATH}` } })).toThrow(/gh is reachable/);
+    await Bun.write(path.join(fake, "gh"), "#!/bin/sh\n");
+    await chmod(path.join(fake, "gh"), 0o755);
+    expect(() => assertSafe({ ...input, env: { ...input.env, PATH: `${fake}:${input.env.PATH}` } })).toThrow(/gh is reachable/);
     expect(() => assertSafe({ ...input, env: { ...input.env, GH_TOKEN: "x" } })).toThrow(/GH_TOKEN/);
+    await rm(fake, { recursive: true, force: true });
   });
 
   test("cli() re-checks before every spawn and records nothing when it refuses", async () => {
@@ -98,7 +124,7 @@ describe("guard", () => {
     w.projects[0].paths.A = path.join(userInfo().homedir, "dev", "not-in-the-world");
     await expect(cli(w, "A", ["--version"])).rejects.toThrow(GuardError);
     expect(w.ops.length).toBe(before);
-  });
+  }, SLOW);
 });
 
 describe("determinism", () => {
@@ -110,6 +136,16 @@ describe("determinism", () => {
     const c = await runSim({ seed: 2, days: 1, probe: false, activity: false });
     expect(withoutWallTime(c.ops)).not.toEqual(withoutWallTime(a.ops));
   }, 120_000);
+});
+
+describe("determinism of activity", () => {
+  test("a short activity with a fixed scale gives the same ops twice, ignoring wall time", async () => {
+    const opts = { seed: 1, days: 2, probe: false, scale: 0.02, scenarios: { enabled: false, days: {} } };
+    const a = await runSim(opts);
+    const b = await runSim(opts);
+    expect(a.ops.length).toBeGreaterThan(12);
+    expect(withoutWallTime(a.ops)).toEqual(withoutWallTime(b.ops));
+  }, 300_000);
 });
 
 describe("clock preload", () => {
@@ -124,7 +160,7 @@ describe("clock preload", () => {
     expect(id.startsWith(utcDayPrefix(now))).toBe(true);
     const shown = await cli(w, "A", ["thread", "show", id, "--json"], { cwd: project.paths.A, now });
     expect(JSON.parse(shown.stdout).record.created_at).toStartWith("2026-01-15T12:00:00");
-  }, 60_000);
+  }, SLOW);
 });
 
 describe("profile", () => {
@@ -200,12 +236,12 @@ describe("model", () => {
 
 describe("normalize", () => {
   test("rewrites hashes with a digit and keeps plain words", async () => {
-    const w = await world();
+    const w = shared;
     expect(normalize(w, "defaced decade abcdefa 1a2b3c4 deadbeef1")).toBe("defaced decade abcdefa <hash> <hash>");
   });
 
   test("folds truncated temp roots and process ids in temp file names", async () => {
-    const w = await world();
+    const w = shared;
     expect(normalize(w, "...st-O1xBKk/machine-b/dev/alpha  alpha")).toBe("<root>/machine-b/dev/alpha  alpha");
     expect(normalize(w, "...-NDmkoS/dev/bravo")).toBe("<root>/dev/bravo");
     expect(normalize(w, "x/.tmp-ab123-slug-2-75133-a1b2c3d4 and 'x/.tmp-ab123-92348-a1b2c3d4'")).toContain("slug-2-<pid>-<hash>");
@@ -222,7 +258,7 @@ describe("hand edits", () => {
     await symlink(tmpdir(), path.join(w.projects[0].paths.A, "link"));
     await expect(env.write(name, "link/escape.txt", "x", true)).rejects.toThrow(GuardError);
     await env.write(name, ".agents/ok.md", "x", false);
-  });
+  }, SLOW);
 });
 
 describe("doctor classifier", () => {
@@ -436,7 +472,7 @@ describe("reconciliation", () => {
 describe("fixture guard", () => {
   test("a write through a symlink to outside the root is refused, and nothing is written", async () => {
     const w = await world();
-    const outside = await mkdtemp(path.join(userInfo().homedir, ".sim-outside-"));
+    const outside = await mkdtemp(path.join(tmpdir(), "sim-outside-"));
     try {
       const fx = makeFixture(w, (t) => t);
       const dir = fx.parent("alpha", "A");
@@ -450,7 +486,7 @@ describe("fixture guard", () => {
     } finally {
       await rm(outside, { recursive: true, force: true });
     }
-  });
+  }, SLOW);
   test("a relative gitdir that leaves the root is refused", async () => {
     const w = await world();
     const fx = makeFixture(w, (t) => t);
@@ -458,7 +494,7 @@ describe("fixture guard", () => {
     await mkdir(path.dirname(link), { recursive: true });
     await writeFile(link, "gitdir: ../../../../../../../../../../../etc\n");
     await expect(fx.admin("alpha", "A")).rejects.toThrow();
-  });
+  }, SLOW);
 });
 
 describe("thread list view", () => {

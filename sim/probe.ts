@@ -1,10 +1,9 @@
 // Probes two things before anything else runs: what a spawn costs, and
 // whether the clock preload reaches every command that reads the date.
 import path from "node:path";
-import { git } from "../src/git";
 import { dayPrefix } from "../src/thread-id";
 import { cli, commandKey, type OpRecord, type World } from "./cli";
-import { attachProject, withIsolatedGit } from "./world";
+import { attachProject, setupGit, withIsolatedGit } from "./world";
 
 export interface CommandCost { command: string; n: number; medianMs: number; minMs: number; maxMs: number }
 export interface Coverage { command: string; preloaded: string; expected: string; observed: string; covered: boolean }
@@ -53,7 +52,7 @@ export async function runProbes(world: World): Promise<Coverage[]> {
   // The create above left the worktree dirty, so this sync commits it.
   const T_SYNC = "2026-01-16T08:30:15Z";
   await cli(world, "A", ["sync"], { cwd, now: T_SYNC });
-  const log = await withIsolatedGit(() => git(["log", "-1", "--format=%aI|%cI|%s"], path.join(cwd, ".agents")));
+  const log = await withIsolatedGit(() => setupGit(world.root, ["log", "-1", "--format=%aI|%cI|%s"], path.join(cwd, ".agents")));
   const [authorDate = "", committerDate = "", subject = ""] = log.stdout.split("|");
   coverage.push({
     command: "sync", preloaded: T_SYNC, expected: "subject has sync 2026-01-16T08:30:15; author and committer dates 2026-01-16T08:30:15",

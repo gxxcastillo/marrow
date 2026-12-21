@@ -8,6 +8,7 @@ import { runProbes, spawnCost, type Coverage, type CommandCost } from "./probe";
 import { SCENARIOS, type ScenarioName } from "./calendar-b";
 import { runActivity, runCalendarOnly, type ActivityLog, type ScenarioOptions } from "./drive";
 import { realEnv } from "./env";
+import { assertOutputPath } from "./guard";
 import { DEFAULT_PROFILE, validateProfile, type Profile } from "./profile";
 import { printInvariants, printTwoMachine } from "./report";
 import { writeReport } from "./summarize";
@@ -82,13 +83,13 @@ if (import.meta.main) {
   const seed = Number(values.seed);
   const scale = values.scale === undefined ? undefined : Number(values.scale);
   if (!Number.isInteger(days) || days < 1 || !Number.isInteger(seed) || (scale !== undefined && !(scale > 0))) {
-    console.error("usage: bun run sim -- --days <N>=1> --seed <int> [--out <file>] [--report <dir>] [--profile <file>] [--scale <f>] [--calendar-only] [--no-activity] [--no-scenarios] [--scenario-days name=day,...] [--no-probe] [--keep]");
+    console.error("usage: bun run sim -- --days <N> --seed <int> [--out <file>] [--report <dir>] [--profile <file>] [--scale <f>] [--calendar-only] [--no-activity] [--no-scenarios] [--scenario-days name=day,...] [--no-probe] [--keep]");
     process.exit(2);
   }
   const pinned: Partial<Record<ScenarioName, number>> = {};
   for (const pair of (values["scenario-days"] ?? "").split(",").filter(Boolean)) {
-    const [name, day] = pair.split("=");
-    if (!(SCENARIOS as readonly string[]).includes(name) || !Number.isInteger(Number(day)) || Number(day) < 0 || Number(day) >= days) {
+    const [name, day = ""] = pair.split("=");
+    if (!(SCENARIOS as readonly string[]).includes(name) || !/^\d+$/.test(day) || Number(day) >= days) {
       console.error(`sim: --scenario-days wants name=day with a name in ${SCENARIOS.join(", ")} and a day in 0..${days - 1}, got "${pair}"`);
       process.exit(2);
     }
@@ -97,6 +98,13 @@ if (import.meta.main) {
   const scenarios: ScenarioOptions = { enabled: !values["no-scenarios"], days: pinned };
   const profile = values.profile ? validateProfile(await Bun.file(values.profile).json()) : DEFAULT_PROFILE;
   const out = values.out ?? path.join(tmpdir(), "marrow-sim-out", `sim-seed${seed}-${days}d.json`);
+  try {
+    assertOutputPath(out);
+    if (values.report) assertOutputPath(values.report);
+  } catch (e) {
+    console.error(String((e as Error).message));
+    process.exit(2);
+  }
   await mkdir(path.dirname(out), { recursive: true });
   if (values["calendar-only"]) {
     const activity = await runCalendarOnly(seed, days, profile, scale);

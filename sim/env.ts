@@ -34,7 +34,7 @@ export function realEnv(world: World): Env {
       // The same isolated environment and PATH as cli(): no global git config, the wrapper git only.
       const env = spawnEnv(world, machine, world.now);
       const args = ["rev-parse", "--short", "HEAD"];
-      assertSafe({ root: world.root, env, cwd: p.paths[machine], args, projectPaths: world.projects.flatMap((q) => Object.values(q.paths)) });
+      assertSafe({ root: world.root, env, cwd: p.paths[machine], args, tool: "git", projectPaths: world.projects.flatMap((q) => Object.values(q.paths)) });
       const proc = Bun.spawn([path.join(world.binDir, "git"), ...args], { cwd: p.paths[machine], env, stdout: "pipe", stderr: "pipe" });
       const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       return code === 0 ? out.trim() : "no-HEAD";

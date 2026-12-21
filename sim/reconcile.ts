@@ -38,6 +38,9 @@ export interface Followed {
 export const fresh = (): Followed => ({ steps: [], events: [], failures: [], conflicts: [], next: 0 });
 
 const one = (r: GitOut): string => (r.stderr || r.stdout).trim().split("\n")[0] ?? "";
+// Subcommands the sim runs from a refusal's printed steps or for its own settling. The refusal prints
+// stash, pull, merge and stash pop; the rest settle conflicts. Anything else is not run.
+export const ALLOWED_GIT = ["stash", "merge", "pull", "add", "rm", "commit", "diff", "rev-parse", "status"];
 const isStash = (a: string[]) => a[0] === "stash" && (a.length === 1 || a[1] === "push");
 
 async function run(io: Io, f: Followed, args: string[], label: string): Promise<GitOut> {
@@ -80,6 +83,7 @@ export async function follow(io: Io, steps: string[][], stop = false, f: Followe
   if (f.pending) { if (!(await settle(io, f, f.pending))) return f; f.pending = undefined; }
   while (f.next < steps.length) {
     const args = steps[f.next++];
+    if (!ALLOWED_GIT.includes(args[0])) { f.failures.push(`printed step not run, git ${args[0]} is not on the allowlist: git ${args.join(" ")}`); break; }
     const label = `reconcile: git ${args.join(" ")}`;
     if (isStash(args)) {
       const before = await top(io, f);

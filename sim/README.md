@@ -13,10 +13,14 @@ bun sim/summarize.ts --out <dir> <log.json>...
 bun test sim
 ```
 
+The sim tests also run under the repo-wide `bun test` (about 65 s of the total). Each test that builds a
+world sets its own 120 s timeout; read-only guard and normalize tests share one world built in `beforeAll`.
+
 `--out` defaults to `$TMPDIR/marrow-sim-out/sim-seed<S>-<N>d.json`. `--no-probe` skips the
 probe world. `--keep` leaves the temp roots in place. `--profile` reads rates from another
 file (default `profile.json`). `--scale` fixes the creation-rate factor (otherwise it is measured, see below), so the calendar
-does not depend on how fast the machine is. `--calendar-only` generates and executes the calendar against a
+does not depend on how fast the machine is. `--scale` is required for reproducibility across machines:
+without it the factor is measured, so a slower machine may scale the month differently. `--calendar-only` generates and executes the calendar against a
 dry environment with no spawns and no world. `--no-activity` runs setup and probes only.
 `--no-scenarios` leaves out the collision and fault scenarios (machine B still works).
 `--scenario-days collision=2,readonly=3` pins scenarios to days; names are `collision`, `readonly`,
@@ -93,7 +97,6 @@ machine A creates fresh memory there.
 
 Setup order, fixed by the seed: five attaches on A, clone the vault for B, five attaches on
 B, `sync` on A, `sync` on B. The syncs run with the clock at the start date plus `--days`.
-The setup syncs use the clock at the start date plus `--days`.
 
 ## `cli()`
 
@@ -128,7 +131,23 @@ to be used, and throws `GuardError` (nothing is spawned or logged) when any of t
 - `MARROW_HOME` is unset, is, or is inside or contains, a real vault path, or is outside the root;
 - `HOME` or `HOME/.marrow` is outside the root;
 - the cwd or any project path (both machines) is outside the root;
-- any `GH_*` or `GITHUB_*` variable is set, or `gh` is reachable on the spawn `PATH`.
+- any `GH_*` or `GITHUB_*` variable is set, or `gh` is reachable on the spawn `PATH`;
+- `GIT_ALLOW_PROTOCOL` is not `file`;
+- an argument that is an absolute path, or a relative one that exists from the cwd (also the value
+  after `=` in `--opt=value`), points outside the root. Plain option values pass;
+- a marrow call (not a git call) names a command off the allowlist: `attach`, `sync`, `status`,
+  `doctor`, `refresh`, `--version`, and `thread` with `create`, `close`, `set`, `rename`, `list` or
+  `show`. `publish`, `update` and everything else are denied.
+
+Setup git (`initWorkTree`, `makeParent`, the vault clone for machine B, the probe's `git log`) runs
+through `setupGit`, which checks each cwd is inside the root, with `withIsolatedGit` masking git
+config and setting `GIT_ALLOW_PROTOCOL=file`. `reconcile.ts` runs only these git subcommands from
+the steps `sync` prints: `stash`, `merge`, `pull`, `add`, `rm`, `commit`, `diff`, `rev-parse`,
+`status`. Another one is recorded as a reconcile failure and not run.
+
+`--out` and `--report` are operator-chosen output paths. They are refused (exit 2) inside a real
+vault path or inside a directory named `.agents`; anywhere else is the operator's call.
+`--scenario-days` takes `name=<digits>`; anything else exits 2.
 
 Real vault paths: `.marrow` under the account home, `os.homedir()` and `$HOME`, plus the
 runner's own `MARROW_HOME` if set. All comparisons use realpath of the longest existing prefix.

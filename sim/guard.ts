@@ -15,7 +15,26 @@ export interface GuardInput {
   env: Record<string, string | undefined>; // the exact environment about to be spawned
   cwd: string;
   projectPaths: string[];
-  args?: string[]; // the CLI arguments about to be passed
+  args?: string[]; // the arguments about to be passed
+  tool?: "marrow" | "git"; // what is spawned; the command allowlist applies to marrow only (default)
+}
+
+// The marrow commands the sim runs. Anything else, `publish` and `update` included, is refused.
+export const MARROW_COMMANDS: readonly string[] = ["attach", "sync", "status", "doctor", "refresh", "thread", "--version"];
+export const THREAD_COMMANDS: readonly string[] = ["create", "close", "set", "rename", "list", "show"];
+
+function assertAllowedCommand(args: string[]): void {
+  if (!MARROW_COMMANDS.includes(args[0] ?? "")) throw new GuardError(`marrow command "${args[0] ?? ""}" is not on the allowlist (${MARROW_COMMANDS.join(", ")})`);
+  if (args[0] === "thread" && !THREAD_COMMANDS.includes(args[1] ?? "")) throw new GuardError(`marrow thread subcommand "${args[1] ?? ""}" is not on the allowlist (${THREAD_COMMANDS.join(", ")})`);
+}
+
+// Refuses an operator-chosen output path inside a real vault or under a directory named `.agents`.
+export function assertOutputPath(file: string): void {
+  const abs = path.resolve(file);
+  for (const r of realVaultPaths()) {
+    if (isWithin(abs, r)) throw new GuardError(`output path ${file} is inside the real vault ${r}`);
+  }
+  if (realish(abs).split(path.sep).includes(".agents")) throw new GuardError(`output path ${file} is inside a .agents directory`);
 }
 
 // realpath of the longest existing prefix of `p`, with the missing tail re-appended.
@@ -55,7 +74,8 @@ export function realVaultPaths(): string[] {
 }
 
 export function assertSafe(input: GuardInput): void {
-  const { root, env, cwd, projectPaths, args = [] } = input;
+  const { root, env, cwd, projectPaths, args = [], tool = "marrow" } = input;
+  if (tool === "marrow") assertAllowedCommand(args);
   const real = realVaultPaths();
   const rootReal = realish(root);
 
