@@ -45,7 +45,7 @@ export function renameThread(env: StoreEnv, ref: string, phrase: string | undefi
       try {
         await writeTemp(m, tmp, serializeThread(built.record, target.body, target.framing));
       } catch (err) {
-        throw new Error(`cannot write ${tmp}: ${errText(err)}`);
+        return noteLeftover(failed(1, `thread: cannot write ${tmp}: ${errText(err)}`), await discardTemp(env.hooks, tmp));
       }
       const current = sha256Hex(new Uint8Array(await readFile(oldFile).catch(() => new Uint8Array())));
       if (current !== target.hash) failure = staleFailure(id);

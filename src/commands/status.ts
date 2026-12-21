@@ -100,7 +100,7 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   // whole-report "all clean" and "all synced" claims are withheld.
   const changeSummary = [
     missingBranches.length > 0 ? `${missingBranches.length} missing` : "",
-    unavailable.length > 0 ? `${unavailable.length} unavailable` : "",
+    unavailable.length > 0 ? `${unavailable.length} unavailable (blockers not counted)` : "",
     totals.dirty > 0 ? `${totals.dirty} with uncommitted changes` : "",
   ].filter(Boolean);
   const changes = changeSummary.join(", ") || "all clean";

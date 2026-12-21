@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 import { syncCommand } from "../src/commands/sync";
+import { parentChanges, parentKind } from "../src/parent-status";
 import { dirtyCount, git, lastCommit, vaultDir } from "../src/git";
 import { addProjectWorktree, deleteWorktreeDir, makeFixture, setTestIdentity, type Fixture } from "./fixtures";
 import { captureLogs } from "./helpers";
@@ -428,6 +429,36 @@ describe("sync", () => {
         await Bun.write(path.join(outer, ".gitignore"), `${path.basename(parent)}/\n`);
       });
       expect(err).not.toContain("current-state.md not in this sync");
+    });
+
+    async function ignoredParentWithTrackedFile(modify: boolean): Promise<string> {
+      let parentPath = "";
+      const err = await syncWithOddParent(async (parent) => {
+        parentPath = parent;
+        const outer = path.dirname(parent);
+        await git(["init", "-q", "-b", "main"], outer);
+        await Bun.write(path.join(outer, ".gitignore"), `${path.basename(parent)}/\n`);
+        await Bun.write(path.join(parent, "tracked.txt"), "one\n");
+        await git(["add", "-f", `${path.basename(parent)}/tracked.txt`], outer);
+        await git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "track"], outer);
+        if (modify) await Bun.write(path.join(parent, "tracked.txt"), "two\n");
+      });
+      const changes = await parentChanges(parentPath);
+      const kind = await parentKind(parentPath);
+      expect(kind).toBe(changes.kind === "measured" ? "work-tree" : changes.kind);
+      return `${kind}\n${err}`;
+    }
+
+    // Git's check-ignore does not match a directory that holds tracked files, so both paths
+    // measure it; what matters is that they give the same answer.
+    test("an ignored parent with tracked, unmodified files classifies the same for status and sync", async () => {
+      const out = await ignoredParentWithTrackedFile(false);
+      expect(out.split("\n")[0]).toBe("work-tree");
+    });
+
+    test("an ignored parent with tracked, modified files classifies the same for status and sync", async () => {
+      const out = await ignoredParentWithTrackedFile(true);
+      expect(out.startsWith("work-tree\n")).toBe(true);
     });
 
     test("stays quiet when the parent cannot be measured", async () => {

@@ -241,7 +241,8 @@ stop the report. Its row shows `unavailable (<reason>)` in `STATUS` and `-` in `
 The reason is the first non-empty line of the error, shown in `STATUS` cut to 60 characters (ending in `...`), and appears once.
 The project's row, blockers and counts are published together only when all of its probes
 complete, so a failure late in collection adds no partial counts or blockers. The summary
-counts such projects as `<n> unavailable`. While any project is unavailable, the summary omits
+counts such projects as `<n> unavailable (blockers not counted)`, because their blockers are
+not in the `blocked on you` total or the `Blocked on you:` section. While any project is unavailable, the summary omits
 `all clean` and `all synced`, since those claims cover unmeasured projects. Healthy
 projects keep their rows, counts and blockers. Parent rows are measured independently of
 memory probes and are unaffected. `status` still exits `0` and writes nothing to the

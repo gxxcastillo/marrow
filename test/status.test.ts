@@ -338,7 +338,7 @@ describe("status failure isolation", () => {
 
     const { code, outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
     expect(code).toBe(0);
-    expect(outLines[0]).toBe("3 projects: 1 unavailable, 2 with uncommitted changes, 2 blocked on you");
+    expect(outLines[0]).toBe("3 projects: 1 unavailable (blockers not counted), 2 with uncommitted changes, 2 blocked on you");
     expect(outLines.some((l) => l.includes("alpha") && l.includes("1 uncommitted change, synced"))).toBe(true);
     expect(outLines.some((l) => l.includes("gamma") && l.includes("1 uncommitted change, synced"))).toBe(true);
     const unavailable = outLines.filter((l) => l.includes("beta") && l.includes("unavailable"));
@@ -357,7 +357,7 @@ describe("status failure isolation", () => {
 
     const { code, outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
     expect(code).toBe(0);
-    expect(outLines[0]).toBe("2 projects: 1 unavailable");
+    expect(outLines[0]).toBe("2 projects: 1 unavailable (blockers not counted)");
     expect(outLines.some((l) => l.includes("beta") && l.includes("clean, synced"))).toBe(true);
     expect(outLines.join("\n")).not.toContain("uncommitted");
     expect(outLines.join("\n")).not.toContain("Blocked on you:");
@@ -400,7 +400,7 @@ describe("status failure isolation", () => {
     await corruptIndex(await addProjectWorktree(fx, "beta"));
     const { code, outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
     expect(code).toBe(0);
-    expect(outLines[0]).toBe("2 projects: 2 unavailable");
+    expect(outLines[0]).toBe("2 projects: 2 unavailable (blockers not counted)");
     expect(outLines.filter((l) => l.includes("alpha") && l.includes("unavailable"))).toHaveLength(1);
     expect(outLines.filter((l) => l.includes("beta") && l.includes("unavailable"))).toHaveLength(1);
   });

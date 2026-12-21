@@ -63,9 +63,10 @@ export async function parentChanges(parentPath: string): Promise<ParentChanges> 
   }
 }
 
-// The classification of `parentChanges` without running `git status`: "work-tree" stands for
-// a parent that would be measured. A directory the enclosing repository ignores is told apart
-// by `check-ignore` plus an empty index slice, which is when `parentChanges` reports it too.
+// The classification of `parentChanges` without running `git status` in the common case:
+// "work-tree" stands for a parent that would be measured. Only a parent that `check-ignore`
+// matches, which is rare, pays for the full `parentChanges` so the "ignored" rule (an empty
+// status plus a match) is written once and both paths agree.
 export async function parentKind(parentPath: string): Promise<ParentChanges["kind"] | "work-tree"> {
   if (!existsSync(parentPath)) return "unknown";
   try {
@@ -75,9 +76,8 @@ export async function parentKind(parentPath: string): Promise<ParentChanges["kin
     const ignored = await gitIsolated(["check-ignore", "-q", "."], parentPath);
     if (ignored.code === 1) return "work-tree";
     if (ignored.code !== 0) return "unknown";
-    const tracked = await gitIsolated(["ls-files", "-z", "--", ".", ":(exclude).agents"], parentPath);
-    if (tracked.code !== 0) return "unknown";
-    return tracked.stdout === "" ? "ignored" : "work-tree";
+    const changes = await parentChanges(parentPath);
+    return changes.kind === "measured" ? "work-tree" : changes.kind;
   } catch {
     return "unknown";
   }

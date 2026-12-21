@@ -100,7 +100,7 @@ describe("the primary record's temp file", () => {
     expect(!set.ok && set.messages.join("\n")).toMatch(/thread: cannot write .*\.tmp-aa100-alpha-.*EIO: simulated write of aa100-alpha/);
     const rename = await renameThread({ ...env, hooks }, "aa100-old", "renamed");
     expect(rename).toMatchObject({ ok: false, code: 1, notices: ["thread: aa100-old is now aa100-alpha"] });
-    expect(!rename.ok && rename.messages.join("\n")).toMatch(/cannot write .*\.tmp-aa100-renamed-.*EIO/);
+    expect(!rename.ok && rename.messages.join("\n")).toMatch(/^thread: cannot write \S*\.tmp-aa100-renamed-\S*: EIO.*$/m);
     const create = await createThread({ ...env, hooks: { ...hooks, newId: () => "ab200-new" } }, { title: "New" });
     expect(create).toMatchObject({ ok: false, code: 1 });
     expect(!create.ok && create.messages[0]).toContain(`cannot write ${path.join(agents, "threads", ".tmp-ab200-new-")}`);
