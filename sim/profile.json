@@ -1,0 +1,27 @@
+{
+  "workingWeekdays": [1, 2, 3, 4, 5],
+  "budgetMinutes": 20,
+  "costGrowthFactor": 1.6,
+  "sessionsPerActiveDay": 2,
+  "closeRate": 0.9,
+  "closeWindow": 6,
+  "illegalShare": 0.1,
+  "minThreadsPerProject": 1,
+  "parentOnCreate": 0.25,
+  "blockerOnCreate": 0.15,
+  "bodyOnCreate": 0.3,
+  "reparentPerCreate": 0.08,
+  "renamePerCreate": 0.06,
+  "blockerChangePerCreate": 0.1,
+  "bodyEditPerCreate": 0.05,
+  "plansPerWeek": [1, 2],
+  "doctorEveryDays": 7,
+  "refreshEveryDays": 7,
+  "roles": {
+    "veryActive": { "createsPerActiveDay": 5, "activeProbability": 1 },
+    "steady": { "createsPerActiveDay": 2.2, "activeProbability": 0.9 },
+    "bursty": { "createsPerActiveDay": 5, "burstDays": 4, "gapDays": 6 },
+    "dormant": { "createsPerActiveDay": 3.5, "activeProbability": 0.9, "dormantAfterDay": 10 }
+  },
+  "projectRoles": ["veryActive", "steady", "steady", "bursty", "dormant"]
+}

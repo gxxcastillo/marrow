@@ -48,6 +48,7 @@ export interface World {
   ops: OpRecord[];
   phase: string;
   now: string; // the default preloaded date
+  labels: Map<string, string>; // thread id -> stable label, so logs compare across runs (ids carry random digits)
 }
 
 export interface CliOptions {
@@ -75,11 +76,31 @@ export function spawnEnv(world: World, machine: MachineName, now: string): Recor
 }
 
 // Strips the temp root, random ids and commit hashes so two runs of one seed compare equal.
+// Thread ids created through cli() are replaced by labels (`<t1>`); a thread id left over is `<tid>`.
 export function normalize(world: World, text: string): string {
-  return text
+  let out = text;
+  for (const id of [...world.labels.keys()].sort((a, b) => b.length - a.length)) out = out.replaceAll(id, world.labels.get(id)!);
+  return out
+    .replace(/\b[a-z]{2}\d{3}(?=-|\b)/g, "<tid>")
     .replaceAll(world.root, "<root>")
+    // `status` truncates long paths, which leaves only a piece of the random temp directory name.
+    .replace(/(?:\.{3})?\S*?arrow-test-\w+/g, "<root>")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
-    .replace(/\b[0-9a-f]{7,40}\b/g, "<hash>");
+    // A hash has at least one digit, so words such as "defaced" stay.
+    .replace(/\b(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}\b/g, "<hash>");
+}
+
+// `thread create` prints `created <project>#<id>`; `thread rename` prints `renamed <p>#<old> to <p>#<new>`.
+function registerLabels(world: World, args: string[], stdout: string): void {
+  if (args[0] !== "thread") return;
+  if (args[1] === "create") {
+    const id = /created \S*?#(\S+)/.exec(stdout)?.[1];
+    if (id) world.labels.set(id, `<t${world.labels.size + 1}>`);
+  } else if (args[1] === "rename") {
+    const id = / to \S*?#(\S+)/.exec(stdout)?.[1];
+    const label = world.labels.get(args[2]);
+    if (id && label) world.labels.set(id, label);
+  }
 }
 
 export async function cli(world: World, machine: MachineName, args: string[], opts: CliOptions = {}): Promise<OpRecord> {
@@ -98,12 +119,19 @@ export async function cli(world: World, machine: MachineName, args: string[], op
   ]);
   const ms = Math.round((performance.now() - started) * 100) / 100;
 
+  registerLabels(world, args, stdout);
+  const norm = (text: string): string => {
+    const t = normalize(world, text);
+    // Listing order ties break on the random id digits, so list output is logged sorted.
+    return args[0] === "thread" && args[1] === "list" ? t.split("\n").sort().join("\n") : t;
+  };
   const rec: OpRecord = {
     seq: world.ops.length, phase: world.phase, machine, args: args.map((a) => normalize(world, a)),
-    cwd: normalize(world, cwd), now, code, ms, stdout: normalize(world, stdout), stderr: normalize(world, stderr),
+    cwd: normalize(world, cwd), now, code, ms, stdout: norm(stdout), stderr: norm(stderr),
   };
   world.ops.push(rec);
-  return rec;
+  // The caller gets the raw output (real thread ids, real paths); the log gets the normalized one.
+  return { ...rec, stdout, stderr };
 }
 
 // Operation key used for per-command statistics: `thread create`, `sync`, ...

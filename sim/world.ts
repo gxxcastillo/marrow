@@ -93,7 +93,7 @@ export async function buildWorld(seed: number): Promise<World> {
     const world: World = {
       seed, root, homeDir, binDir, bareOrigin: path.join(root, "origin.git"),
       machines: { A: { name: "A", home: path.join(root, "marrow-home"), projectsRoot: path.join(root, "dev") }, B: machineB },
-      projects: [], rng, ops: [], phase: "setup", now: START,
+      projects: [], rng, ops: [], phase: "setup", now: START, labels: new Map(),
     };
     for (const [i, name] of NAMES.entries()) {
       const kind = kinds[i];

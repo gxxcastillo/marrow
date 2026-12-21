@@ -6,12 +6,17 @@ projects, the real remote, `gh` or `marrow publish`. No clock or random seam exi
 
 ```
 bun run sim -- --days <N> --seed <S> [--out <file>] [--no-probe] [--keep]
+                [--profile <file>] [--scale <f>] [--calendar-only] [--no-activity]
 bun test sim
 ```
 
 `--out` defaults to `$TMPDIR/marrow-sim-out/sim-seed<S>-<N>d.json`. `--no-probe` skips the
-probe world. `--keep` leaves the temp roots in place. The process exits 0 only if every
-setup call exited 0 and every preload probe passed.
+probe world. `--keep` leaves the temp roots in place. `--profile` reads rates from another
+file (default `profile.json`). `--scale` fixes the creation-rate factor (otherwise it is measured, see below), so the calendar
+does not depend on how fast the machine is. `--calendar-only` generates and executes the calendar against a
+dry environment with no spawns and no world. `--no-activity` runs setup and probes only.
+The process exits 0 only if every setup call exited 0, every preload probe passed and the
+final model check matched. Unexpected non-zero exits during activity are listed, not fatal.
 
 ## Files
 
@@ -24,7 +29,14 @@ setup call exited 0 and every preload probe passed.
 | `clock.ts` | preload that freezes `Date` at `SIM_NOW` |
 | `probe.ts` | spawn-cost statistics and preload-coverage probes |
 | `rng.ts` | seeded random source (mulberry32) |
-| `sim.test.ts` | guard, determinism and clock tests |
+| `profile.json`, `profile.ts` | the rates of a busy month, validation, `scaled()` |
+| `calendar.ts` | abstract per-day operations from the profile and the seed |
+| `model.ts` | ground truth for every thread the sim creates, with cycle checks |
+| `activity.ts` | `Executor`: resolves calendar operations against the model and runs them |
+| `plan.ts` | calibration, cost estimate, one-time scale-down, final model check |
+| `drive.ts` | runs calibration, calendar and check; `--calendar-only` entry |
+| `env.ts` | real environment (calls `cli()`) and dry environment |
+| `sim.test.ts` | guard, determinism, clock, profile, calendar, model and dry-run tests |
 
 ## World
 
@@ -53,7 +65,7 @@ machine A creates fresh memory there.
 
 Setup order, fixed by the seed: five attaches on A, clone the vault for B, five attaches on
 B, `sync` on A, `sync` on B. The syncs run with the clock at the start date plus `--days`.
-The harness does not generate activity; `--days` only moves that clock.
+The setup syncs use the clock at the start date plus `--days`.
 
 ## `cli()`
 
@@ -72,8 +84,11 @@ built from scratch, not inherited:
   non-local transport. The guard requires it.
 - Fixed git author and committer, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`.
 
-Logged paths have the temp root replaced by `<root>` and UUIDs by `<uuid>`, so two runs of a
-seed compare equal once `ms` is dropped (`withoutWallTime`).
+The returned record carries the raw stdout and stderr. The logged record is normalized: the
+temp root (also as truncated by `status`) becomes `<root>`, UUIDs `<uuid>`, hashes `<hash>`,
+and thread ids `<tN>` in order of creation (ids are random, and `thread rename` keeps the
+label). `thread list` output is logged sorted. Two runs of a seed compare equal once `ms` is
+dropped (`withoutWallTime`).
 
 ## Guard
 
@@ -99,7 +114,9 @@ unchanged. The clock is frozen for the whole call, so a clock-polling wait in `s
 
 `{ seed, days, bun, ops, summary, spawnCost, preloadCoverage, probeOps, wallMs }`.
 
-- `ops`: the setup calls (10 attaches, 2 syncs).
+- `ops`: the setup calls (10 attaches, 2 syncs), then the activity calls.
+- `activity`: roles, scale record, per-project thread counts, CLI calls by command, hand edits
+  (count, by kind, list), unexpected non-zero exits, expected failures and the model check.
 - Determinism covers `ops` only. `probeOps` is not deterministic: the doctor probe uses the real
   now plus 45 days.
 - `probeOps`: the probe world's calls. It is a second world built from the same seed, with
@@ -119,3 +136,74 @@ unchanged. The clock is frozen for the whole call, so a clock-polling wait in `s
 - `doctor`: its only date use is `Date.now()` against `backups/` file mtimes (real time).
   Preloading a date before the present gives no stale-backup warning; 45 days after the
   present gives one.
+
+## Activity
+
+After setup the run simulates `--days` days on machine A from 2026-01-05 (a Monday). Machine B
+is unused. Rates live in `profile.json`:
+
+- Working weekdays, sessions per active day, creates per active day by role, close rate and
+  window, and per-create rates for parent, blocker, body, reparent, rename, blocker change
+  and body edit.
+- Plans per week (1-2 per active project), a `current-state.md` edit per active day, `sync`
+  after each session, `status` daily, `doctor` every 7 days, `refresh` every 7 days.
+- Roles: `veryActive`, `steady`, `bursty` (burst then gap), `dormant` (stops after day 10).
+  `projectRoles` lists one role per project; the seed shuffles which project gets which.
+
+`calendar.ts` produces abstract operations per day. The `Executor` picks targets from the
+model with its own seeded random stream, so a close names a thread the model knows is open
+and has no open child, and reparent and blocker changes are only chosen when they keep the wait
+graph acyclic. The model is independent of the CLI output; after the run `plan.ts` compares it
+with `thread list --all --json` for each project: thread count, open and closed split, id
+set, and parent and blocker fields.
+
+Hand edits are file writes, not CLI calls: `current-state.md` rewritten with a real stamp
+(`As of <date> (@<short head> + ...)`, or `@no-HEAD` for the bare container), plan files, and
+appended text in a thread file. They are counted separately from CLI calls in `activity`.
+
+### Calibration and scale
+
+Before the calendar runs, the executor makes 3 creates, a rename, 2 closes, at least one
+`thread set` (retried until a call is made) and one each of `sync`, `status`, `doctor` and
+`refresh` (phase `calibrate`) and takes medians. The estimate is calls times median times
+`costGrowthFactor` (per-call cost grows with record count), with `illegalShare` more calls after
+each close, reparent and blocker change. A command with no measurement is estimated at the median
+of the measured ones and listed in `activity.scale.estimatedCommands`.
+
+If the estimate exceeds `budgetMinutes`, the calendar is regenerated once with creation rates
+scaled by a factor that aims at 90% of the budget, rounded down to a multiple of 0.05. The run
+fails with a message if the fixed commands (`sync`, `status`, `doctor`, `refresh`) alone use that
+much, if the factor would be below 0.05, or if the scaled estimate is still over the budget.
+`--scale <f>` sets the factor and skips the measured one; the over-budget check still applies.
+The factor and its source (`measured` or `fixed`) are recorded in `activity.scale`. Measured
+milliseconds live there too and never in `ops`, so the compared op log depends on timing only
+through the factor.
+
+### Expected and unexpected exits
+
+`doctor` exits 1 on the bare container because the parent-ignore check cannot pass there. It is
+listed under expected failures only for exit 1, with empty stderr, and every FAIL line exactly
+`FAIL  <bare project>: parent repo (<path>) does not ignore .agents`. Any other non-zero exit is
+listed under `activity.unexpected` and printed in the summary under `!!! UNEXPECTED`; the process
+still exits 0 for them.
+
+### Expected refusals
+
+After a close, reparent or blocker change, with chance `illegalShare`, the executor runs one
+operation marrow must refuse, picked from `Model.illegal()`: close a thread with an open child, set
+a parent to a descendant, add a blocker that closes a wait cycle. Each must exit non-zero and
+leave the vault as it was, which the final check compares with the model. Refusals are listed
+in `activity.expectedRefusals`. One marrow accepts is listed as unexpected and applied to the
+model. The dry environment cannot refuse, so it skips the check.
+
+### Final check
+
+The model is compared with `thread list --all --json` for each project: counts, open and closed
+split, ids, parent, blockers and status. A project with creates planned must also hold at least
+`minThreadsPerProject` threads. Any mismatch makes the run exit 1.
+
+### Hand edits
+
+Hand edits go through `Env.write`, which refuses any path outside the temp root (`..` and
+symlinks resolved). The parent's HEAD for the state stamp is read with the wrapper `git` under the
+spawn environment, not the runner's.

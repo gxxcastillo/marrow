@@ -40,6 +40,11 @@ export function isWithin(child: string, parent: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
+// Refuses a file outside the temp root. `..` segments and symlinks are resolved first.
+export function assertInside(root: string, file: string): void {
+  if (!isWithin(file, root)) throw new GuardError(`path outside the temp root: ${file}`);
+}
+
 // Every place the real vault could be: the account home, $HOME, os.homedir(), and a MARROW_HOME
 // exported in the runner's own environment.
 export function realVaultPaths(): string[] {
