@@ -2,7 +2,7 @@
 
 import { invocation, type Context, type Group, type OptionDef, type Parsed } from "../cli-core";
 import { git } from "../git";
-import { byPriority, isReady, resolveRef } from "../thread-graph";
+import { byPriority, indexChildren, isReady, resolveRef } from "../thread-graph";
 import { checkSlug, titleWords } from "../thread-id";
 import { applyClose, applySet, blockerConflict } from "../thread-ops";
 import { KINDS, STATUSES, type Kind, type Status, type Verification } from "../thread-record";
@@ -71,7 +71,10 @@ async function list({ values: v }: Parsed, ctx: Context): Promise<number> {
   let rows = [...o.records.values()].sort(byPriority);
   if (state) rows = rows.filter((l) => l.record.status === state);
   else if (!v.all) rows = rows.filter((l) => l.record.status !== "closed");
-  if (v.ready) rows = rows.filter((l) => isReady(l.record, o.records));
+  if (v.ready) {
+    const children = indexChildren(o.records);
+    rows = rows.filter((l) => isReady(l.record, o.records, children));
+  }
   if (v["blocked-on-user"]) rows = rows.filter((l) => l.record.user_blocker !== null);
   if (str(v, "parent") !== undefined) {
     const parent = resolveRef(str(v, "parent")!, o.records, o.p.names);
