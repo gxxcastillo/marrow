@@ -29,20 +29,41 @@ function inFence(content: string, index: number): boolean {
 // would lose their text. So the link alone qualifies only the file's first `[!NOTE]` block;
 // any other block also needs the managed lead, and a block with the lead wins. Fenced blocks are
 // examples: skipped, except that a linked first block still counts when nothing outside does.
-export function findAgentsNote(content: string): NoteSpan | undefined {
+function selectNote(content: string): { primary?: RegExpExecArray; unfenced: RegExpExecArray[] } {
   const blocks = [...content.matchAll(NOTE_BLOCKQUOTE_RE)];
   const linked = (block: RegExpExecArray) => block[0].includes(AGENTS_NOTE_LINK);
   const unfenced = blocks.filter((block) => !inFence(content, block.index));
-  const match =
+  const primary =
     unfenced.find((block) => linked(block) && MANAGED_LEAD_RE.test(block[0])) ??
     unfenced.slice(0, 1).find(linked) ??
     blocks.slice(0, 1).find(linked);
-  return match && { index: match.index, length: match[0].length };
+  return { primary, unfenced };
+}
+
+export function findAgentsNote(content: string): NoteSpan | undefined {
+  const { primary } = selectNote(content);
+  return primary && { index: primary.index, length: primary[0].length };
+}
+
+// Unfenced blocks other than the primary that carry the managed lead and the exact README
+// link. Reported only: which copy to keep is the user's call, so nothing reads these to write.
+export function findExtraAgentsNotes(content: string): NoteSpan[] {
+  const { primary, unfenced } = selectNote(content);
+  return unfenced
+    .filter((block) => block !== primary && block[0].includes(AGENTS_NOTE_LINK) && MANAGED_LEAD_RE.test(block[0]))
+    .map((block) => ({ index: block.index, length: block[0].length }));
 }
 
 export function withoutAgentsNote(content: string): string {
   const note = findAgentsNote(content);
   return note ? content.slice(0, note.index) + content.slice(note.index + note.length) : content;
+}
+
+// Content with the primary note and any extra managed copies cut out. For counting only.
+export function withoutManagedNotes(content: string): string {
+  const primary = findAgentsNote(content);
+  const spans = [...(primary ? [primary] : []), ...findExtraAgentsNotes(content)].sort((a, b) => b.index - a.index);
+  return spans.reduce((text, span) => text.slice(0, span.index) + text.slice(span.index + span.length), content);
 }
 
 // The predominant ending, so one stray CRLF does not flip an LF file.

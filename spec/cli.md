@@ -684,6 +684,15 @@ the run, where `<n>` counts projects that needed at least one fix (live or previ
 `<m>` counts only successfully checked projects that needed none — skipped or
 target-resolution-failed projects count toward neither.
 
+**Duplicate notes.** A file that holds a second unfenced managed note (same detection as
+`doctor`: the managed lead and the exact `.agents/README.md` link, outside code fences)
+gets one warning line under the project's `<name>:` heading, in dry-run and live mode alike.
+This applies when the primary note is current, so the project prints its heading and the
+warning but still counts as unchanged. When the primary is stale, `refresh` repairs it in
+place as usual, counts the project as updated, and prints the warning after the other
+output. `refresh` never edits or removes an additional block; it keeps its bytes. The
+warning leaves the exit code at `0`.
+
 **Exit codes.** `0`: every resolved target was checked (whether or not anything needed
 fixing). `1`: an unknown or ambiguous project name was given, or an explicitly named
 target's worktree directory was missing.
@@ -771,6 +780,7 @@ project are summarized as one `OK` line rather than one per project. Output ends
 | Project branches in the vault with no worktree on this machine are listed by name                                                                                                                                            | Never fails — reported as an `OK` line. Attaching a subset is a deliberate choice, not drift; it is surfaced only because it bounds what `grep` and `status` can see    |
 | Every project worktree's parent repo ignores `.agents` (`git check-ignore -q -- .agents` in the parent dir). A parent directory that is not a git repository at all passes — there is nothing it could commit `.agents/` into | FAIL                                                                                                                                                                    |
 | Every project worktree's parent `AGENTS.md`/`CLAUDE.md` carries the current marrow `.agents` note, recognized the same way `attach`'s parent instruction block check recognizes it                                              | WARN per project missing or carrying a stale note, with `marrow refresh <project-dir>` as the remediation. Home-directory paths in the command may print with `~`            |
+| No parent `AGENTS.md` or `CLAUDE.md` holds a second marrow `.agents` note: an unfenced `[!NOTE]` block, separate from the one `attach` would repair, with the managed lead and the exact `.agents/README.md` link. Fenced examples and ordinary linked quotations do not count | WARN once per file, naming the copy count and asking for manual cleanup. marrow does not choose which copy to keep and never edits the extra. A project with a duplicate is left out of the `OK` count of current notes |
 | Every project worktree's `.agents/README.md` carries the current working-memory persistence block, by the same exact-content comparison `attach` uses                                                                          | WARN per project missing or carrying a stale block, with `marrow refresh <project-dir>` as the remediation |
 | Whenever a project worktree's parent `AGENTS.md` exists, its parent `CLAUDE.md` also exists (so Claude Code, which only auto-loads `CLAUDE.md`, actually loads the note) — a parent with no `AGENTS.md` at all passes, since there is nothing to redirect | WARN per project with `AGENTS.md` but no `CLAUDE.md`, with `marrow refresh <project-dir>` as the remediation |
 | No `*-plan.md` file sits directly in a project worktree's root. This catches only the legacy `-plan.md` naming: current guidance places plans at `plans/<slug>.md` (`../CONVENTION.md` → Files — the suffix stutters, though existing `-plan.md` files stay valid). `status`'s blocked-on-you scan reads only a direct `plans/*.md` child, so a root-level plan is invisible to it | WARN per project, naming the count and `move them into plans/` as the remediation. Never FAIL — misplaced plans degrade one `status` signal; they do not break marrow or risk data |

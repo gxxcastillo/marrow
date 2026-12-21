@@ -5,7 +5,7 @@ import { countLabel, displayPath } from "./format";
 import { misplacedPlanFiles, unrecognizedRootFiles } from "./layout";
 import { readCurrentState } from "./current-state";
 import { persistenceBlockStatus } from "./memory-files";
-import { PARENT_INSTRUCTION_FILENAMES, agentsBlockStatus, updateLabel } from "./project";
+import { PARENT_INSTRUCTION_FILENAMES, agentsBlockStatus, duplicateNoteWarning, updateLabel } from "./project";
 import { threadHealth } from "./thread-graph";
 
 type Reporter = (msg: string) => void;
@@ -50,8 +50,9 @@ export async function checkProjectWorktrees(
     // `attach`. WARN, not FAIL — a missing or stale note doesn't break marrow, it just
     // leaves agents in that project without the pointer.
     const status = await agentsBlockStatus(toolRoot, projectDir, wt.path, path.basename(projectDir));
+    for (const dup of status.duplicates) warn(`${wt.branch}: ${duplicateNoteWarning(dup)}`);
     if (status.kind === "current") {
-      currentAgentsBlocks++;
+      if (status.duplicates.length === 0) currentAgentsBlocks++;
     } else if (status.kind === "missing") {
       warn(`${wt.branch}: no marrow .agents note in ${PARENT_INSTRUCTION_FILENAMES.join(" or ")}; run \`marrow refresh ${displayPath(projectDir)}\` to add it`);
     } else {

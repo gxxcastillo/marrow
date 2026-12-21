@@ -3,7 +3,7 @@ import { agentMemoryChangesPending, computeAgentMemoryChanges, ensureAgentMemory
 import { ensureClaudeRedirect, needsClaudeRedirect } from "../claude-redirect";
 import { listProjectWorktrees, vaultDir } from "../git";
 import { persistenceBlockStatus, writeReadme, type PersistenceBlockStatus } from "../memory-files";
-import { agentsBlockStatus, ensureAgentsBlock, updateLabel, type AgentsBlockStatus } from "../project";
+import { agentsBlockStatus, duplicateNoteWarning, ensureAgentsBlock, updateLabel, type AgentsBlockStatus } from "../project";
 import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
 
 export interface RefreshOptions {
@@ -110,8 +110,13 @@ export async function refreshCommand(targets: string[], opts: RefreshOptions, ma
 
     const projectDir = path.dirname(wt.path);
     const status = await refreshStatus(toolRoot, projectDir, wt.path, name, wt.branch);
+    const duplicates = status.blockStatus.duplicates.map((dup) => `  ${"WARN".padEnd(5)}${duplicateNoteWarning(dup)}`);
     if (!status.needsUpdate) {
       unchanged++;
+      if (duplicates.length > 0) {
+        report(`${name}:`);
+        for (const line of duplicates) report(line);
+      }
       continue;
     }
 
@@ -120,6 +125,7 @@ export async function refreshCommand(targets: string[], opts: RefreshOptions, ma
     await ensureAgentsBlock(toolRoot, projectDir, wt.path, name, dryRun, status.blockStatus);
     await ensureClaudeRedirect(toolRoot, projectDir, dryRun);
     await ensurePersistenceBlock(toolRoot, wt.path, name, wt.branch, status.blockFileStatus, dryRun);
+    for (const line of duplicates) report(line);
     updated++;
   }
 

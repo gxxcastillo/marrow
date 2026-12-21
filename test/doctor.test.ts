@@ -190,6 +190,20 @@ describe("doctor", () => {
     expect(outLines.join("\n")).not.toContain("no marrow .agents note");
   });
 
+  test("warns once about a duplicate managed note, exits 0, and drops the project from the current-note count", async () => {
+    const projectDir = await makeProjectRepo(fx, "alpha", "ignored");
+    await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
+    const agentsMdPath = path.join(projectDir, "AGENTS.md");
+    const original = await readFile(agentsMdPath, "utf8");
+    const folded = original.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
+    await writeFile(agentsMdPath, `${original}\nMiddle.\n\n${folded}`);
+
+    const { code, outLines } = await captureLogs(() => doctorCommand(fx.marrowHome, fx.toolRoot, { verbose: true }));
+    expect(code).toBe(0);
+    expect(outLines.filter((l) => l.includes("has 2 marrow .agents notes"))).toHaveLength(1);
+    expect(outLines.join("\n")).not.toContain("marrow .agents note current");
+  });
+
   test("warns when a project's working-memory block is stale, and not for a current one", async () => {
     const alpha = await makeProjectRepo(fx, "alpha", "ignored");
     const beta = await makeProjectRepo(fx, "beta", "ignored");

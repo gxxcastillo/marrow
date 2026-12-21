@@ -3,9 +3,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   findAgentsNote,
+  findExtraAgentsNotes,
   prependAgentsNote,
   replaceAgentsNote,
-  withoutAgentsNote,
+  withoutManagedNotes,
   type NoteSpan,
 } from "./agents-note";
 import { countLabel } from "./format";
@@ -46,14 +47,26 @@ export type StaleAgentsBlockFile = {
   fromVersion: string;
 };
 
-export type AgentsBlockStatus =
+export type AgentsBlockStatus = (
   | { kind: "current" }
   | { kind: "missing" }
   | {
       kind: "stale";
       currentVersion: string;
       files: StaleAgentsBlockFile[];
-    };
+    }
+) & {
+  // Instruction files holding more than one managed note, with the extra count. Report-only.
+  duplicates: DuplicateNote[];
+};
+
+export type DuplicateNote = { name: string; extra: number };
+
+// Warning line for one file with extra managed notes; the same wording in doctor and refresh.
+export function duplicateNoteWarning({ name, extra }: DuplicateNote): string {
+  const copies = extra === 1 ? "another copy" : `${extra} other copies`;
+  return `${name} has ${extra + 1} marrow .agents notes (${copies} below the first); marrow does not choose between them, so compare them and delete the extra by hand`;
+}
 
 // Labels a stale note for display only, never for deciding staleness (that's exact
 // content comparison, same as ever): a legacy embedded tag if the note being replaced
@@ -84,7 +97,10 @@ export async function agentsBlockStatus(
   const agentsReadme = existsSync(readmePath) ? await readFile(readmePath, "utf8") : undefined;
   const stale: StaleAgentsBlockFile[] = [];
   let current = false;
+  const duplicates: DuplicateNote[] = [];
   for (const file of await parentInstructionFiles(projectDir)) {
+    const extra = findExtraAgentsNotes(file.content).length;
+    if (extra > 0) duplicates.push({ name: file.name, extra });
     // Found against the file's own raw content (not the \n-normalized copy above) so
     // note.index/length stay valid offsets into file.content — writing that back later
     // must not silently rewrite a CRLF file's line endings to LF.
@@ -101,16 +117,16 @@ export async function agentsBlockStatus(
     }
     stale.push({ path: file.path, content: file.content, note, fromVersion: noteFromVersion(noteText, agentsReadme) });
   }
-  if (stale.length > 0) return { kind: "stale", currentVersion, files: stale };
-  if (current) return { kind: "current" };
-  return { kind: "missing" };
+  if (stale.length > 0) return { kind: "stale", currentVersion, files: stale, duplicates };
+  if (current) return { kind: "current", duplicates };
+  return { kind: "missing", duplicates };
 }
 
 async function agentsMentionCounts(projectDir: string): Promise<{ name: string; count: number }[]> {
   return (await parentInstructionFiles(projectDir))
     .map((file) => ({
       name: file.name,
-      count: withoutAgentsNote(file.content).split("\n").filter((line) => line.includes(".agents")).length,
+      count: withoutManagedNotes(file.content).split("\n").filter((line) => line.includes(".agents")).length,
     }))
     .filter((file) => file.count > 0);
 }

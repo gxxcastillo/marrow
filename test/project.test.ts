@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { git } from "../src/git";
 import { writeMemoryFiles } from "../src/memory-files";
-import { findAgentsNote } from "../src/agents-note";
+import { findAgentsNote, findExtraAgentsNotes } from "../src/agents-note";
 import { agentsBlock } from "../src/project";
 import { makeFixture, setTestIdentity, type Fixture } from "./fixtures";
 
@@ -61,6 +61,20 @@ describe("project", () => {
 
     test("only a matching run closes a fence, and an unclosed fence runs to the end", () => {
       expect(found(`${reworded}\n\n\`\`\`\`md\n\`\`\`\n~~~~\n${example}\n`)).toBe(reworded);
+    });
+  });
+
+  describe("findExtraAgentsNotes", () => {
+    test("reports a folded copy below the primary, and nothing for single notes, fences or quotes", async () => {
+      const block = (await agentsBlock(fx.toolRoot, "project")).trim();
+      const folded = block.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
+      expect(folded).not.toBe(block);
+      const extras = findExtraAgentsNotes(`${block}\n\nText.\n\n${folded}\n`);
+      expect(extras).toHaveLength(1);
+      expect(findExtraAgentsNotes(`${block}\n`)).toEqual([]);
+      expect(findExtraAgentsNotes(`${block}\n\n\`\`\`md\n${block}\n\`\`\`\n`)).toEqual([]);
+      const quote = "> [!NOTE]\n> See [`.agents/README.md`](.agents/README.md) for details.";
+      expect(findExtraAgentsNotes(`${block}\n\n${quote}\n`)).toEqual([]);
     });
   });
 

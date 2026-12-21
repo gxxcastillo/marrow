@@ -249,21 +249,32 @@ describe("refresh", () => {
     expect(await readFile(agentsMdPath, "utf8")).toBe(`${head}${block}\n`);
   });
 
-  test("counts a duplicate folded note under review, whichever note comes first", async () => {
+  test("a folded copy gets the duplicate warning, not a generic review-mention note", async () => {
     const { agentsMdPath, block, run } = await attachAlpha();
     const folded = block.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
-    const warning = (name: string) => new RegExp(`${name} +1 existing \\.agents reference found`);
+    const review = /existing \.agents references? found/;
 
     await writeFile(agentsMdPath, `${folded}\n\n${block}\n`);
-    expect((await run(true)).outLines.join("\n")).toMatch(warning("AGENTS.md"));
+    const dry = (await run(true)).outLines.join("\n");
+    expect(dry).toContain("AGENTS.md has 2 marrow .agents notes");
+    expect(dry).not.toMatch(review);
 
-    // Current note first: the row appears once another file gives marrow something to write.
+    // Current note first, a second file gives marrow something to write.
     await writeFile(agentsMdPath, `${block}\n\n${folded}\n`);
     await writeFile(path.join(path.dirname(agentsMdPath), "CLAUDE.md"), `${folded}\n`);
     const live = (await run()).outLines.join("\n");
-    expect(live).toMatch(warning("AGENTS.md"));
-    expect(live).not.toMatch(warning("CLAUDE.md"));
+    expect(live).toContain("AGENTS.md has 2 marrow .agents notes");
+    expect(live).not.toMatch(review);
     expect(await readFile(agentsMdPath, "utf8")).toBe(`${block}\n\n${folded}\n`);
+  });
+
+  test("an unrelated hand-written mention beside a duplicate still gets the review note", async () => {
+    const { agentsMdPath, block, run } = await attachAlpha();
+    const folded = block.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
+    await writeFile(agentsMdPath, `${folded}\n\nSee the .agents folder for notes.\n\n${block}\n`);
+    const out = (await run(true)).outLines.join("\n");
+    expect(out).toContain("AGENTS.md has 2 marrow .agents notes");
+    expect(out).toMatch(/AGENTS\.md +1 existing \.agents reference found/);
   });
 
   test("writes the note with the line ending of the file or note it replaces", async () => {
@@ -428,5 +439,52 @@ describe("refresh", () => {
     const { code, errLines } = await captureLogs(() => refreshCommand(["alpha"], {}, fx.marrowHome, fx.toolRoot));
     expect(code).toBe(1);
     expect(errLines.join("\n")).toContain("alpha: ERROR worktree directory missing");
+  });
+
+  describe("duplicate managed notes", () => {
+    async function withFoldedCopy(name: string, staleFirst = false) {
+      const projectDir = await makeProjectRepo(fx, name, "ignored");
+      await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
+      if (staleFirst) await staleNote(projectDir);
+      const file = path.join(projectDir, "AGENTS.md");
+      const original = await readFile(file, "utf8");
+      const block = (await agentsBlock(fx.toolRoot, name)).trim();
+      const folded = block.replace("[!NOTE]\n>\n> ", "[!NOTE] > ");
+      const copy = `\n\nMiddle text.\n\n${folded}\n`;
+      await writeFile(file, original.trimEnd() + copy);
+      return { projectDir, file, folded };
+    }
+
+    test("a current primary above a folded copy warns once, counts unchanged, and writes nothing", async () => {
+      const { file } = await withFoldedCopy("alpha");
+      const before = await readFile(file, "utf8");
+      for (const dryRun of [true, false, false]) {
+        const { code, outLines } = await captureLogs(() => refreshCommand([], { dryRun }, fx.marrowHome, fx.toolRoot));
+        expect(code).toBe(0);
+        expect(outLines).toContain("alpha:");
+        expect(outLines.filter((l) => l.includes("AGENTS.md has 2 marrow .agents notes"))).toHaveLength(1);
+        expect(outLines).toContain("refresh: 0 project(s) updated, 1 unchanged");
+        expect(await readFile(file, "utf8")).toBe(before);
+      }
+    });
+
+    test("a stale primary is repaired once and the secondary keeps its bytes", async () => {
+      const { file, folded } = await withFoldedCopy("beta", true);
+      const { outLines } = await captureLogs(() => refreshCommand([], {}, fx.marrowHome, fx.toolRoot));
+      expect(outLines.filter((l) => l.includes("has 2 marrow .agents notes"))).toHaveLength(1);
+      expect(outLines).toContain("refresh: 1 project(s) updated, 0 unchanged");
+      const after = await readFile(file, "utf8");
+      expect(after.endsWith(`${folded}\n`)).toBe(true);
+      const again = await captureLogs(() => refreshCommand([], {}, fx.marrowHome, fx.toolRoot));
+      expect(again.outLines).toContain("refresh: 0 project(s) updated, 1 unchanged");
+      expect(await readFile(file, "utf8")).toBe(after);
+    });
+
+    test("a single note stays silent", async () => {
+      const projectDir = await makeProjectRepo(fx, "gamma", "ignored");
+      await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
+      const { outLines } = await captureLogs(() => refreshCommand([], {}, fx.marrowHome, fx.toolRoot));
+      expect(outLines).toEqual(["refresh: 0 project(s) updated, 1 unchanged"]);
+    });
   });
 });
