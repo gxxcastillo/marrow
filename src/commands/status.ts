@@ -76,14 +76,15 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   const blockers: Blocker[] = [];
   const parents: Array<{ project: string; changes: ParentChanges }> = [];
   for (const wt of worktrees) {
-    parents.push({ project: wt.branch, changes: await parentChanges(path.dirname(wt.path)) });
+    const parent = await parentChanges(path.dirname(wt.path));
+    parents.push({ project: wt.branch, changes: parent });
     if (wt.missing) {
       missingBranches.push(wt.branch);
       rows.push([displayPath(path.dirname(wt.path)), wt.branch, "missing", "-"]);
       continue;
     }
     try {
-      const collected = await collectProject(wt);
+      const collected = await collectProject(wt, parent);
       rows.push(collected.row);
       blockers.push(...collected.blockers);
       addCounts(totals, collected.counts);

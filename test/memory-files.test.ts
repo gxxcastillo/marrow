@@ -79,6 +79,16 @@ describe("memory files", () => {
     expect(await parentFreshness(plain, { date: "2026-08-31", revision: "no-HEAD" }))
       .toEqual({ kind: "current" });
     expect(await parentFreshness(plain, { date: "2026-08-31", revision: "abc1234" }))
+      .toEqual({ kind: "current" });
+    expect(await parentFreshness(path.join(fx.root, "missing"), { date: "2026-08-31", revision: "abc1234" }))
+      .toEqual({ kind: "unavailable" });
+  });
+
+  test("skips an unborn parent for a stamp that is not no-HEAD", async () => {
+    const parent = path.join(fx.root, "unborn");
+    await mkdir(parent);
+    await git(["init", "-q", "-b", "main"], parent);
+    expect(await parentFreshness(parent, { date: "2026-08-31", revision: "abc1234" }))
       .toEqual({ kind: "unavailable" });
   });
 

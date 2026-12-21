@@ -23,6 +23,12 @@ function failed(stderr: string): ParentChanges {
   return { kind: "unknown", reason: `git status failed: ${line}` };
 }
 
+// A directory with no repository, or beside a bare one, has no work tree to measure. A
+// broken `.git` pointer says "not a git repository: <path>" and is a failure instead.
+function isNoRepoError(stderr: string): boolean {
+  return stderr.includes("not a git repository (or any") || stderr.includes("must be run in a work tree");
+}
+
 function countEntries(porcelain: string): ParentChanges {
   let tracked = 0;
   let untracked = 0;
@@ -42,11 +48,7 @@ export async function parentChanges(parentPath: string): Promise<ParentChanges> 
   try {
     const res = await gitIsolated(STATUS_ARGS, parentPath);
     if (res.code !== 0) {
-      // A broken `.git` pointer says "not a git repository: <path>" and is a failure.
-      // A directory beside its bare repository has no work tree to measure.
-      const noRepo = res.stderr.includes("not a git repository (or any") ||
-        res.stderr.includes("must be run in a work tree");
-      return noRepo ? { kind: "no-repo" } : failed(res.stderr);
+      return isNoRepoError(res.stderr) ? { kind: "no-repo" } : failed(res.stderr);
     }
     // Git exits 0 after skipping a directory it cannot read. Any counts are then partial.
     if (res.stderr.includes("could not open directory")) return failed(res.stderr);
@@ -58,6 +60,26 @@ export async function parentChanges(parentPath: string): Promise<ParentChanges> 
     return ignored.code === 1 ? changes : failed(ignored.stderr);
   } catch (error) {
     return { kind: "unknown", reason: `git status failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+// The classification of `parentChanges` without running `git status`: "work-tree" stands for
+// a parent that would be measured. A directory the enclosing repository ignores is told apart
+// by `check-ignore` plus an empty index slice, which is when `parentChanges` reports it too.
+export async function parentKind(parentPath: string): Promise<ParentChanges["kind"] | "work-tree"> {
+  if (!existsSync(parentPath)) return "unknown";
+  try {
+    const inside = await gitIsolated(["rev-parse", "--is-inside-work-tree"], parentPath);
+    if (inside.code !== 0) return isNoRepoError(inside.stderr) ? "no-repo" : "unknown";
+    if (inside.stdout.trim() === "false") return "no-repo";
+    const ignored = await gitIsolated(["check-ignore", "-q", "."], parentPath);
+    if (ignored.code === 1) return "work-tree";
+    if (ignored.code !== 0) return "unknown";
+    const tracked = await gitIsolated(["ls-files", "-z", "--", ".", ":(exclude).agents"], parentPath);
+    if (tracked.code !== 0) return "unknown";
+    return tracked.stdout === "" ? "ignored" : "work-tree";
+  } catch {
+    return "unknown";
   }
 }
 

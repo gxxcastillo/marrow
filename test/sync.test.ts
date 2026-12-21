@@ -400,6 +400,43 @@ describe("sync", () => {
       expect(errLines.join("\n")).not.toContain("current-state.md not in this sync");
     });
 
+    // Stale-looking stamp (parent has no matching commit) plus a changeset without current-state.md.
+    async function syncWithOddParent(prepare: (parent: string) => Promise<void>): Promise<string> {
+      const agentsPath = await addProjectWorktree(fx, "alpha");
+      const parent = path.dirname(agentsPath);
+      await prepare(parent);
+      await Bun.write(path.join(agentsPath, "current-state.md"), "# Current state\n\nAs of 2026-09-08 (@abc1234 + x)\n");
+      await git(["add", "-A"], agentsPath);
+      await git(["commit", "-q", "-m", "alpha: stamp"], agentsPath);
+      await Bun.write(path.join(agentsPath, "note.md"), "note\n");
+      const { code, errLines } = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+      expect(code).toBe(0);
+      return errLines.join("\n");
+    }
+
+    test("stays quiet when the parent is a bare repository", async () => {
+      const err = await syncWithOddParent(async (parent) => {
+        await git(["init", "-q", "--bare", "-b", "main"], parent);
+      });
+      expect(err).not.toContain("current-state.md not in this sync");
+    });
+
+    test("stays quiet when an enclosing repository ignores the parent", async () => {
+      const err = await syncWithOddParent(async (parent) => {
+        const outer = path.dirname(parent);
+        await git(["init", "-q", "-b", "main"], outer);
+        await Bun.write(path.join(outer, ".gitignore"), `${path.basename(parent)}/\n`);
+      });
+      expect(err).not.toContain("current-state.md not in this sync");
+    });
+
+    test("stays quiet when the parent cannot be measured", async () => {
+      const err = await syncWithOddParent(async (parent) => {
+        await Bun.write(path.join(parent, ".git"), `gitdir: ${path.join(fx.root, "nowhere")}\n`);
+      });
+      expect(err).not.toContain("current-state.md not in this sync");
+    });
+
     test("a failure while checking the stamp does not fail the sync", async () => {
       const { parent, agentsPath } = await stampedProject();
       await advanceParent(parent);

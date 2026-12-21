@@ -201,7 +201,12 @@ Staleness compares the first `@<short-sha>` in a `.agents/current-state.md` line
 `As of YYYY-MM-DD (@<short-sha> + <parent commit subject>)` with the parent repo's
 `HEAD`. Text after that first SHA on the same line is ignored. A descendant `HEAD` reports the number
 of commits past the stamp. A stamp that no longer belongs to the parent `HEAD` history
-reports an unmeasurable distance. `@no-HEAD` never reports stale. If the file exists
+reports an unmeasurable distance. `@no-HEAD` never reports stale. The comparison runs
+only for a parent that the parent-changes check measures as a work tree. A bare-repository
+container, a plain directory, and a directory ignored by an enclosing repository stay
+neutral, and a parent whose measurement failed skips the comparison and keeps its
+`unknown` line in the parent section. The probes ignore inherited `GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_INDEX_FILE` and related variables. If the file exists
 but its stamp is missing or malformed, `status` shows
 `freshness unknown (missing or malformed As of stamp)`. A missing file or a valid
 stamp with no parent Git history stays neutral. [`doctor`](#doctor) checks for a
@@ -336,7 +341,8 @@ alone and its stamp is valid, `sync` compares the stamp's commit with the parent
   line, since this is not evidence that work landed unrecorded.
 
 A changeset that includes `current-state.md` skips the comparison with the parent.
-A valid `@no-HEAD` stamp and a parent without Git history also skip the comparison.
+A valid `@no-HEAD` stamp, a parent without Git history, a bare or ignored parent, and a
+parent that could not be measured also skip the comparison.
 These messages leave the exit code, commit, and push unaffected.
 
 After committing a project, `sync` also warns on stderr when `current-state.md` exceeds

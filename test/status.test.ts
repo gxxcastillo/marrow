@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, symlink, utimes } from "node:fs/promises";
 import path from "node:path";
 import { statusCommand } from "../src/commands/status";
+import { parentFreshness } from "../src/current-state";
 import { git } from "../src/git";
 import { memoryWeight } from "../src/memory-weight";
 import { parentChanges } from "../src/parent-status";
@@ -848,5 +849,121 @@ describe("status memory size", () => {
         await chmod(dir, 0o755);
       }
     }
+  });
+});
+
+describe("status parent freshness", () => {
+  let fx: Fixture;
+
+  beforeEach(async () => {
+    fx = await makeFixture();
+  });
+
+  afterEach(async () => {
+    await fx.cleanup();
+  });
+
+  async function initRepo(dir: string): Promise<void> {
+    await mkdir(dir, { recursive: true });
+    await git(["init", "-q", "-b", "main"], dir);
+    await setTestIdentity(dir);
+  }
+
+  async function commitFile(dir: string, name: string): Promise<string> {
+    await Bun.write(path.join(dir, name), `${name}\n`);
+    await git(["add", name], dir);
+    await git(["commit", "-q", "-m", name], dir);
+    return (await git(["rev-parse", "--short", "HEAD"], dir)).stdout;
+  }
+
+  async function stampProject(revision: string): Promise<string> {
+    const agentsPath = await addProjectWorktree(fx, "alpha");
+    await Bun.write(path.join(agentsPath, "current-state.md"), `As of 2026-08-31 (alpha @${revision})\n`);
+    await git(["add", "current-state.md"], agentsPath);
+    await git(["commit", "-q", "-m", "alpha: stamp"], agentsPath);
+    await git(["push", "-q", "origin", "alpha"], agentsPath);
+    return agentsPath;
+  }
+
+  async function statusOutput(): Promise<string> {
+    const { code, outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    expect(code).toBe(0);
+    return outLines.join("\n");
+  }
+
+  test("an ignored parent stays neutral after the enclosing HEAD advances", async () => {
+    await initRepo(fx.projectsRoot);
+    const stamp = await commitFile(fx.projectsRoot, "one.txt");
+    await Bun.write(path.join(fx.projectsRoot, ".gitignore"), "alpha/\n");
+    const agentsPath = await stampProject(stamp);
+    await commitFile(fx.projectsRoot, "two.txt");
+
+    const parent = path.dirname(agentsPath);
+    expect(await parentChanges(parent)).toEqual({ kind: "ignored" });
+    expect(await parentFreshness(parent, { date: "2026-08-31", revision: stamp })).toEqual({ kind: "current" });
+    const out = await statusOutput();
+    expect(out).not.toContain("stale");
+    expect(out).toContain("1 project: all clean, all synced");
+  });
+
+  test("a bare-repository container stays neutral after its HEAD advances", async () => {
+    const source = path.join(fx.root, "source");
+    await initRepo(source);
+    const stamp = await commitFile(source, "one.txt");
+    const projectDir = path.join(fx.projectsRoot, "alpha");
+    await mkdir(projectDir, { recursive: true });
+    await git(["clone", "-q", "--bare", source, path.join(projectDir, ".bare")], fx.root);
+    await Bun.write(path.join(projectDir, ".git"), "gitdir: ./.bare\n");
+    const agentsPath = await stampProject(stamp);
+    await commitFile(source, "two.txt");
+    await git(["push", "-q", path.join(projectDir, ".bare"), "main"], source);
+
+    const parent = path.dirname(agentsPath);
+    expect(await parentChanges(parent)).toEqual({ kind: "no-repo" });
+    expect(await parentFreshness(parent, { date: "2026-08-31", revision: stamp })).toEqual({ kind: "current" });
+    expect(await statusOutput()).not.toContain("stale");
+  });
+
+  test("an unmeasurable parent skips the comparison and keeps its unknown line", async () => {
+    const projectDir = path.join(fx.projectsRoot, "alpha");
+    await initRepo(projectDir);
+    const stamp = await commitFile(projectDir, "one.txt");
+    const agentsPath = await stampProject(stamp);
+    await commitFile(projectDir, "two.txt");
+    await rm(path.join(projectDir, ".git"), { recursive: true });
+    await Bun.write(path.join(projectDir, ".git"), `gitdir: ${path.join(fx.root, "nowhere")}\n`);
+
+    const parent = path.dirname(agentsPath);
+    expect((await parentChanges(parent)).kind).toBe("unknown");
+    expect(await parentFreshness(parent, { date: "2026-08-31", revision: stamp })).toEqual({ kind: "unavailable" });
+    const out = await statusOutput();
+    expect(out).not.toContain("stale");
+    expect(out).toContain("alpha: unknown (git status failed:");
+  });
+
+  test("revision probes ignore inherited repository variables", async () => {
+    const projectDir = path.join(fx.projectsRoot, "alpha");
+    const foreign = path.join(fx.root, "foreign");
+    await initRepo(projectDir);
+    await initRepo(foreign);
+    await commitFile(foreign, "other.txt");
+    const stamp = await commitFile(projectDir, "one.txt");
+    const agentsPath = await stampProject(stamp);
+    await commitFile(projectDir, "two.txt");
+
+    const parent = path.dirname(agentsPath);
+    const inherited = { GIT_DIR: path.join(foreign, ".git"), GIT_WORK_TREE: foreign, GIT_INDEX_FILE: path.join(foreign, ".git", "index") };
+    const saved = Object.keys(inherited).map((key) => [key, process.env[key]] as const);
+    Object.assign(process.env, inherited);
+    try {
+      expect(await parentFreshness(parent, { date: "2026-08-31", revision: stamp }))
+        .toEqual({ kind: "stale", commitsPast: 1 });
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    expect(await statusOutput()).toContain("stale (parent 1 commit past stamp)");
   });
 });

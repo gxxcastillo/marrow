@@ -5,6 +5,7 @@ import { memoryWeight, WEIGHT_THRESHOLD_BYTES } from "./memory-weight";
 import { currentStateOverages, parentFreshness, readCurrentState } from "./current-state";
 import { blockedOnYouLines } from "./memory-files";
 import { threadHealth } from "./thread-graph";
+import type { ParentChanges } from "./parent-status";
 
 export interface ProjectCounts {
   dirty: number;
@@ -69,7 +70,7 @@ function formatWeight(bytes: number): string {
 
 // Runs every memory probe for one attached worktree. Nothing is shared with the
 // caller until this returns, so a throw leaves no partial row, blocker or count.
-export async function collectProject(wt: { path: string; branch: string }): Promise<CollectedProject> {
+export async function collectProject(wt: { path: string; branch: string }, parent?: ParentChanges): Promise<CollectedProject> {
   const counts = emptyCounts();
   const blockers: Blocker[] = [];
   const dirty = await dirtyCount(wt.path);
@@ -78,7 +79,7 @@ export async function collectProject(wt: { path: string; branch: string }): Prom
   const state = await readCurrentState(wt.path);
   const signals: string[] = [];
   if (state?.stamp) {
-    const freshness = await parentFreshness(path.dirname(wt.path), state.stamp);
+    const freshness = await parentFreshness(path.dirname(wt.path), state.stamp, parent);
     if (freshness.kind === "stale") {
       counts.stale++;
       signals.push(staleLabel(freshness.commitsPast));
