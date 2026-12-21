@@ -303,6 +303,108 @@ describe("status", () => {
   });
 });
 
+describe("status failure isolation", () => {
+  let fx: Fixture;
+
+  beforeEach(async () => {
+    fx = await makeFixture();
+  });
+
+  afterEach(async () => {
+    await fx.cleanup();
+  });
+
+  async function corruptIndex(agentsPath: string): Promise<string> {
+    const gitDir = path.resolve(agentsPath, (await git(["rev-parse", "--git-dir"], agentsPath)).stdout);
+    const index = path.join(gitDir, "index");
+    await Bun.write(index, "not an index");
+    return index;
+  }
+
+  async function blockedPlan(agentsPath: string): Promise<void> {
+    await mkdir(path.join(agentsPath, "plans"), { recursive: true });
+    await Bun.write(path.join(agentsPath, "plans", "p.md"), "Blocked on you: pick one\n");
+  }
+
+  test("keeps healthy rows and blockers when a middle project's checkout is corrupt", async () => {
+    const alpha = await addProjectWorktree(fx, "alpha");
+    const beta = await addProjectWorktree(fx, "beta");
+    const gamma = await addProjectWorktree(fx, "gamma");
+    await blockedPlan(alpha);
+    await blockedPlan(gamma);
+    const index = await corruptIndex(beta);
+    const before = await readFile(index, "utf8");
+
+    const { code, outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    expect(code).toBe(0);
+    expect(outLines[0]).toBe("3 projects: 1 unavailable, 2 with uncommitted changes, 2 blocked on you");
+    expect(outLines.some((l) => l.includes("alpha") && l.includes("1 uncommitted change, synced"))).toBe(true);
+    expect(outLines.some((l) => l.includes("gamma") && l.includes("1 uncommitted change, synced"))).toBe(true);
+    const unavailable = outLines.filter((l) => l.includes("beta") && l.includes("unavailable"));
+    expect(unavailable).toHaveLength(1);
+    expect(outLines).toContain("  alpha: Blocked on you: pick one");
+    expect(outLines).toContain("  gamma: Blocked on you: pick one");
+    expect(await readFile(index, "utf8")).toBe(before);
+  });
+
+  test("a late failure adds no partial counters or blockers", async () => {
+    const alpha = await addProjectWorktree(fx, "alpha");
+    await addProjectWorktree(fx, "beta");
+    // Dirty and unreadable plans: dirtyCount succeeds, the blocker scan throws last.
+    await Bun.write(path.join(alpha, "plans"), "a file where plans/ should be\n");
+    await Bun.write(path.join(alpha, "extra.md"), "x\n");
+
+    const { code, outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    expect(code).toBe(0);
+    expect(outLines[0]).toBe("2 projects: 1 unavailable");
+    expect(outLines.some((l) => l.includes("beta") && l.includes("clean, synced"))).toBe(true);
+    expect(outLines.join("\n")).not.toContain("uncommitted");
+    expect(outLines.join("\n")).not.toContain("Blocked on you:");
+  });
+
+  test("withholds clean and synced labels for a failed project beside unchanged ones", async () => {
+    await addProjectWorktree(fx, "alpha");
+    await corruptIndex(await addProjectWorktree(fx, "beta"));
+    const { outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    expect(outLines[0]).not.toContain("all clean");
+    expect(outLines[0]).not.toContain("all synced");
+    expect(outLines[0]).toContain("1 unavailable");
+  });
+
+  test("caps a very long failure reason in STATUS without squeezing healthy rows", async () => {
+    await addProjectWorktree(fx, "alpha");
+    const base = await captureLogs(() => statusCommand(fx.marrowHome));
+    const baseAlpha = base.outLines.find((l) => l.includes("alpha") && l.includes("synced"))!;
+    const lastCommit = baseAlpha.slice(baseAlpha.indexOf("clean, synced") + "clean, synced".length).trim();
+
+    // git's error line for a corrupt index includes the long temp path, exceeding the cap.
+    await corruptIndex(await addProjectWorktree(fx, "beta"));
+    const { outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    const row = outLines.find((l) => l.includes("beta") && l.includes("unavailable"))!;
+    const cell = row.slice(row.indexOf("unavailable"), row.indexOf("unavailable") + 200);
+    const reason = /^unavailable \((.*?)\)\s{2,}/.exec(cell)?.[1] ?? "";
+    expect(reason.length).toBeLessThanOrEqual(60);
+    expect(reason.endsWith("...")).toBe(true);
+    const alphaRow = outLines.find((l) => l.includes("alpha") && l.includes("synced"))!;
+    expect(alphaRow.endsWith(lastCommit)).toBe(true);
+    expect(alphaRow.slice(alphaRow.indexOf("synced"))).not.toContain("...");
+    // The STATUS column is no wider than the capped cell.
+    expect(alphaRow.indexOf(lastCommit) - alphaRow.indexOf("clean, synced")).toBeLessThanOrEqual(
+      "unavailable ()".length + 60 + 2,
+    );
+  });
+
+  test("makes no clean or synced claim when every project is unavailable", async () => {
+    await corruptIndex(await addProjectWorktree(fx, "alpha"));
+    await corruptIndex(await addProjectWorktree(fx, "beta"));
+    const { code, outLines } = await captureLogs(() => statusCommand(fx.marrowHome));
+    expect(code).toBe(0);
+    expect(outLines[0]).toBe("2 projects: 2 unavailable");
+    expect(outLines.filter((l) => l.includes("alpha") && l.includes("unavailable"))).toHaveLength(1);
+    expect(outLines.filter((l) => l.includes("beta") && l.includes("unavailable"))).toHaveLength(1);
+  });
+});
+
 describe("status parent worktrees", () => {
   let fx: Fixture;
 

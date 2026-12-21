@@ -1,12 +1,9 @@
 import path from "node:path";
-import { aheadBehind, dirtyCount, lastCommit, listProjectWorktrees, vaultDir } from "../git";
+import { listProjectWorktrees, vaultDir } from "../git";
 import { clearProgress, countLabel, displayPath, shorten, showProgress } from "../format";
-import { memoryWeight, WEIGHT_THRESHOLD_BYTES } from "../memory-weight";
-import { currentStateOverages, parentFreshness, readCurrentState } from "../current-state";
-import { blockedOnYouLines } from "../memory-files";
 import { unattachedBranches } from "../vault";
 import { parentChanges, parentStatusLines, type ParentChanges } from "../parent-status";
-import { threadHealth } from "../thread-graph";
+import { addCounts, collectProject, emptyCounts, failureReason, type Blocker } from "../status-collect";
 
 const PROGRESS_LINE = "checking project status...";
 // A floor, not a target: below this, LAST COMMIT (the most diagnostic column —
@@ -15,16 +12,6 @@ const PROGRESS_LINE = "checking project status...";
 // where a reader most needs to skim it. Taking the row past the target width is
 // an acceptable trade for that.
 const MIN_LAST_COMMIT_WIDTH = 24;
-
-function syncLabel(aheadBehind: { ahead: number; behind: number } | null): string {
-  if (!aheadBehind) return "not pushed";
-  if (aheadBehind.ahead === 0 && aheadBehind.behind === 0) return "synced";
-
-  const pending: string[] = [];
-  if (aheadBehind.ahead > 0) pending.push(`${countLabel(aheadBehind.ahead, "commit")} to push`);
-  if (aheadBehind.behind > 0) pending.push(`${countLabel(aheadBehind.behind, "commit")} to pull`);
-  return pending.join(", ");
-}
 
 function shortenProject(value: string, width: number): string {
   if (value.length <= width) return value;
@@ -60,24 +47,8 @@ function printRows(rows: string[][]): void {
   for (const row of rows) console.log(format(row));
 }
 
-function displayCommit(commit: { date: string; subject: string } | null, projectKey: string): string {
-  if (!commit) return "no commits";
-  const prefix = `${projectKey}: `;
-  const subject = commit.subject.startsWith(prefix) ? commit.subject.slice(prefix.length) : commit.subject;
-  return `${commit.date} ${subject}`;
-}
-
-function staleLabel(commitsPast: number | null): string {
-  if (commitsPast === null) return "stale (parent distance from stamp unmeasurable)";
-  return `stale (parent ${countLabel(commitsPast, "commit")} past stamp)`;
-}
-
-// Only called above the 5MiB threshold: M or G, one decimal.
-function formatWeight(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  if (mb < 1024) return `${mb.toFixed(1)}M`;
-  return `${(mb / 1024).toFixed(1)}G`;
-}
+// Longest failure reason shown in the STATUS cell; the full line is cut earlier by failureReason.
+const REASON_WIDTH = 60;
 
 export async function statusCommand(marrowHome: string): Promise<number> {
   const progressShown = showProgress(PROGRESS_LINE);
@@ -98,19 +69,11 @@ export async function statusCommand(marrowHome: string): Promise<number> {
     return 0;
   }
 
-  let dirtyTotal = 0;
-  let unpushedTotal = 0;
-  let aheadTotal = 0;
-  let behindTotal = 0;
-  let staleTotal = 0;
-  let unstampedTotal = 0;
-  let oversizedTotal = 0;
-  let heavyTotal = 0;
-  let ignoredTotal = 0;
-  let unmeasuredTotal = 0;
+  const totals = emptyCounts();
   const rows: string[][] = [];
   const missingBranches: string[] = [];
-  const blockers: Array<{ project: string; line: string }> = [];
+  const unavailable: Array<{ branch: string; reason: string }> = [];
+  const blockers: Blocker[] = [];
   const parents: Array<{ project: string; changes: ParentChanges }> = [];
   for (const wt of worktrees) {
     parents.push({ project: wt.branch, changes: await parentChanges(path.dirname(wt.path)) });
@@ -119,82 +82,44 @@ export async function statusCommand(marrowHome: string): Promise<number> {
       rows.push([displayPath(path.dirname(wt.path)), wt.branch, "missing", "-"]);
       continue;
     }
-    const dirty = await dirtyCount(wt.path);
-    const ab = await aheadBehind(wt.path, wt.branch);
-    const commit = await lastCommit(wt.path);
-    const state = await readCurrentState(wt.path);
-    const signals: string[] = [];
-    if (state?.stamp) {
-      const freshness = await parentFreshness(path.dirname(wt.path), state.stamp);
-      if (freshness.kind === "stale") {
-        staleTotal++;
-        signals.push(staleLabel(freshness.commitsPast));
-      }
+    try {
+      const collected = await collectProject(wt);
+      rows.push(collected.row);
+      blockers.push(...collected.blockers);
+      addCounts(totals, collected.counts);
+    } catch (err) {
+      const reason = failureReason(err);
+      unavailable.push({ branch: wt.branch, reason });
+      rows.push([displayPath(path.dirname(wt.path)), wt.branch, `unavailable (${shorten(reason, REASON_WIDTH)})`, "-"]);
     }
-    if (state && !state.stamp) {
-      unstampedTotal++;
-      signals.push("freshness unknown (missing or malformed As of stamp)");
-    }
-    const overages = state ? currentStateOverages(state) : [];
-    if (overages.length > 0) {
-      oversizedTotal++;
-      signals.push(`large current-state.md (${overages.map(({ size }) => size).join(", ")})`);
-    }
-    const weight = await memoryWeight(wt.path);
-    if (!weight) {
-      unmeasuredTotal++;
-      signals.push("size unavailable");
-    }
-    if (weight && weight.memory > WEIGHT_THRESHOLD_BYTES) {
-      heavyTotal++;
-      signals.push(`heavy memory (${formatWeight(weight.memory)})`);
-    }
-    if (weight && weight.ignored > WEIGHT_THRESHOLD_BYTES) {
-      ignoredTotal++;
-      signals.push(`large ignored files (${formatWeight(weight.ignored)})`);
-    }
-    const threads = await threadHealth(wt.path);
-    if (threads.invalid.length > 0) signals.push(countLabel(threads.invalid.length, "invalid thread record"));
-    if (threads.stale.length > 0) signals.push(countLabel(threads.stale.length, "thread record") + " naming a renamed thread by its old phrase");
-    for (const line of await blockedOnYouLines(wt.path)) blockers.push({ project: wt.branch, line });
-    for (const b of threads.userBlockers) blockers.push({ project: `${wt.branch}#${b.id}`, line: b.text });
-    if (dirty > 0) dirtyTotal++;
-    if (!ab) unpushedTotal++;
-    if (ab) {
-      aheadTotal += ab.ahead;
-      behindTotal += ab.behind;
-    }
-
-    rows.push([
-      displayPath(path.dirname(wt.path)),
-      wt.branch,
-      [`${dirty > 0 ? countLabel(dirty, "uncommitted change") : "clean"}, ${syncLabel(ab)}`, ...signals].join(", "),
-      displayCommit(commit, wt.branch),
-    ]);
   }
 
   clearProgress(progressShown, PROGRESS_LINE);
+  // An unavailable project has no measured changes or sync state, so the
+  // whole-report "all clean" and "all synced" claims are withheld.
   const changeSummary = [
     missingBranches.length > 0 ? `${missingBranches.length} missing` : "",
-    dirtyTotal > 0 ? `${dirtyTotal} with uncommitted changes` : "",
+    unavailable.length > 0 ? `${unavailable.length} unavailable` : "",
+    totals.dirty > 0 ? `${totals.dirty} with uncommitted changes` : "",
   ].filter(Boolean);
   const changes = changeSummary.join(", ") || "all clean";
   const sync = [
-    unpushedTotal > 0 ? `${unpushedTotal} not pushed` : "",
-    aheadTotal > 0 ? `${countLabel(aheadTotal, "commit")} to push` : "",
-    behindTotal > 0 ? `${countLabel(behindTotal, "commit")} to pull` : "",
+    totals.unpushed > 0 ? `${totals.unpushed} not pushed` : "",
+    totals.ahead > 0 ? `${countLabel(totals.ahead, "commit")} to push` : "",
+    totals.behind > 0 ? `${countLabel(totals.behind, "commit")} to pull` : "",
   ].filter(Boolean);
+  const syncText = sync.join(", ") || (unavailable.length > 0 ? "" : "all synced");
   const memory = [
-    staleTotal > 0 ? countLabel(staleTotal, "stale project") : "",
-    unstampedTotal > 0 ? `${unstampedTotal} with freshness unknown` : "",
-    oversizedTotal > 0 ? countLabel(oversizedTotal, "oversized current-state.md", "oversized current-state.md files") : "",
-    heavyTotal > 0 ? `${heavyTotal} with heavy memory` : "",
-    ignoredTotal > 0 ? `${ignoredTotal} with large ignored files` : "",
-    unmeasuredTotal > 0 ? `${unmeasuredTotal} with size unavailable` : "",
+    totals.stale > 0 ? countLabel(totals.stale, "stale project") : "",
+    totals.unstamped > 0 ? `${totals.unstamped} with freshness unknown` : "",
+    totals.oversized > 0 ? countLabel(totals.oversized, "oversized current-state.md", "oversized current-state.md files") : "",
+    totals.heavy > 0 ? `${totals.heavy} with heavy memory` : "",
+    totals.ignored > 0 ? `${totals.ignored} with large ignored files` : "",
+    totals.unmeasured > 0 ? `${totals.unmeasured} with size unavailable` : "",
     blockers.length > 0 ? `${blockers.length} blocked on you` : "",
   ].filter(Boolean);
-  const memorySummary = memory.length > 0 ? `, ${memory.join(", ")}` : "";
-  console.log(`${countLabel(worktrees.length, "project")}: ${changes}, ${sync.join(", ") || "all synced"}${memorySummary}`);
+  const summaryParts = [changes, syncText, ...memory].filter(Boolean);
+  console.log(`${countLabel(worktrees.length, "project")}: ${summaryParts.join(", ")}`);
   console.log("");
   printRows(rows);
   const parentLines = parentStatusLines(parents);

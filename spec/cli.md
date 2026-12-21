@@ -231,6 +231,17 @@ prints the project key and that marker's first physical line; a thread item prin
 items count toward the summary's `blocked on you` total. The section is omitted when empty. `status` reads only these convention-guaranteed
 markers, the canonical filename, and the stamp format; it does not interpret prose.
 
+A project whose memory probes throw (for example a corrupt index in its worktree) does not
+stop the report. Its row shows `unavailable (<reason>)` in `STATUS` and `-` in `LAST COMMIT`.
+The reason is the first non-empty line of the error, shown in `STATUS` cut to 60 characters (ending in `...`), and appears once.
+The project's row, blockers and counts are published together only when all of its probes
+complete, so a failure late in collection adds no partial counts or blockers. The summary
+counts such projects as `<n> unavailable`. While any project is unavailable, the summary omits
+`all clean` and `all synced`, since those claims cover unmeasured projects. Healthy
+projects keep their rows, counts and blockers. Parent rows are measured independently of
+memory probes and are unaffected. `status` still exits `0` and writes nothing to the
+worktrees.
+
 `STATUS` and the summary describe memory. After the table, a `Parent worktrees:` section
 reports uncommitted changes in each project directory, one indented line per project key:
 `<key>: 2 tracked entries, 1 untracked entry`. Zero counts are omitted. A tracked entry is
