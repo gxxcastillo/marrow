@@ -3,7 +3,7 @@
 
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { display } from "../format";
+import { display, shellQuote } from "../format";
 import { gitRaw, vaultDir } from "../git";
 import { crossesMerge, readHistory, versions, type History } from "../history-log";
 import { canonical, dropAgentsPrefix, fold, inside } from "../memory-path";
@@ -32,8 +32,6 @@ function matching({ paths, pairs }: History, fragment: string): string[] {
   // A path that only ever held a submodule has no versions to show.
   return [...found].filter((name) => paths.has(name)).sort();
 }
-
-const shellQuote = (word: string): string => (/^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
 
 function header(name: string, history: History): string {
   const { commits, tip, renames, removals, pairs } = history;

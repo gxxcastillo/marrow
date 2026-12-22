@@ -317,12 +317,19 @@ diverged worktree with remote changes is left untouched, and one error line prin
 manual reconciliation steps. The steps are guidance only; marrow never merges, rebases,
 or stashes on its own (`architecture.md` → Non-goals). Dirty and diverged are
 independent. The steps cover whichever combination applies: dirty-and-behind (not
-diverged) names `git stash`,
+diverged) names `git stash push --include-untracked`,
 `git merge --ff-only origin/<branch>`, `git stash pop`; diverged (local and remote both
 hold commits the other lacks) names `git pull --no-rebase origin <branch>`, which resolves
 the divergence with an ordinary merge commit on the project's own branch; dirty *and*
 diverged at once names both, in order — stash, pull, pop — so the uncommitted changes
-survive the reconciliation rather than being silently at risk under a bare pull. For each
+survive the reconciliation rather than being silently at risk under a bare pull. The stash
+step includes untracked files, since a new file alone makes a worktree dirty. The path,
+branch, and re-run target are shell-quoted where needed. A dirty refusal also says what to
+do when a step fails: stop, do not re-run `sync`, recover from the stash that git keeps
+(`git stash list`, `git show 'stash@{0}^3:<path>'` for an untracked file), merge by hand,
+then drop the entry. `git stash pop` fails this way when origin added the same path as a
+local untracked file, or changed the same lines. When also diverged, it says to resolve and
+commit a conflicted pull, then `git stash pop` before re-running `sync`. For each
 remaining dirty target,
 `git add -A` then `git commit -m "<message>"`. Commit message is `<project>: <text>`, where
 `<text>` is the `-m` value if given, else `sync <ISO-8601 local timestamp, second

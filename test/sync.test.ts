@@ -8,15 +8,21 @@ import { captureLogs } from "./helpers";
 
 // Advances origin/<branch> without touching the local worktree, simulating a
 // push from another machine (or an earlier sync of this same one).
-async function advanceOrigin(fx: Fixture, branch: string): Promise<void> {
+async function advanceOrigin(fx: Fixture, branch: string, file = "remote-change.md"): Promise<void> {
   const tmp = path.join(fx.root, `advance-${branch}`);
   await git(["clone", "-q", "-b", branch, fx.bareOrigin, tmp], fx.root);
   await setTestIdentity(tmp);
-  await Bun.write(path.join(tmp, "remote-change.md"), "remote change\n");
+  await Bun.write(path.join(tmp, file), "remote change\n");
   await git(["add", "-A"], tmp);
   await git(["commit", "-q", "-m", "remote change"], tmp);
   const pushed = await git(["push", "-q", "origin", branch], tmp);
   if (pushed.code !== 0) throw new Error(`advanceOrigin push failed: ${pushed.stderr}`);
+}
+
+// Runs the indented lines of a refusal, the commands, exactly as printed.
+function runPrintedSteps(message: string, cwd: string) {
+  const script = message.split("\n").filter((l) => l.startsWith("  ")).join("\n");
+  return Bun.spawnSync(["sh", "-e", "-c", script], { cwd });
 }
 
 describe("sync", () => {
@@ -163,11 +169,60 @@ describe("sync", () => {
     expect(code).toBe(1);
     const message = errLines.find((l) => l.includes("reconcile manually"));
     expect(message).toBeDefined();
-    expect(message).toContain("git stash");
+    expect(message).toContain("git stash push --include-untracked\n");
     expect(message).toContain(`git merge --ff-only origin/alpha`);
     expect(message).toContain("git stash pop");
     expect(message).not.toContain("git pull");
     expect(await dirtyCount(agentsPath)).toBe(1); // untouched: nothing was stashed or merged
+  });
+
+  test("the printed steps carry a new untracked thread file across an origin move", async () => {
+    const agentsPath = await addProjectWorktree(fx, "alpha");
+    await advanceOrigin(fx, "alpha");
+    const thread = path.join("threads", "abcde-new-thread.md");
+    await Bun.write(path.join(agentsPath, thread), "new thread\n");
+
+    const refused = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+    expect(refused.code).toBe(1);
+    const message = refused.errLines.find((l) => l.includes("reconcile manually"))!;
+    const steps = runPrintedSteps(message, fx.root);
+    expect(steps.stderr.toString()).not.toContain("error");
+    expect(steps.exitCode).toBe(0);
+
+    const { code } = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+    expect(code).toBe(0);
+    expect(await Bun.file(path.join(agentsPath, thread)).text()).toBe("new thread\n");
+    const pushed = await git(["show", `refs/heads/alpha:${thread}`], fx.bareOrigin);
+    expect(pushed.code).toBe(0);
+    expect(pushed.stdout).toContain("new thread");
+  });
+
+  test("the printed steps survive spaces and shell characters in the path and branch", async () => {
+    const agentsPath = await addProjectWorktree(fx, "bob's notes", "a&b");
+    await advanceOrigin(fx, "a&b");
+    await Bun.write(path.join(agentsPath, "local-change.md"), "local\n");
+
+    const { errLines } = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+    const message = errLines.find((l) => l.includes("reconcile manually"))!;
+    expect(runPrintedSteps(message, fx.root).exitCode).toBe(0);
+    expect(await Bun.file(path.join(agentsPath, "remote-change.md")).exists()).toBe(true);
+    expect(await Bun.file(path.join(agentsPath, "local-change.md")).text()).toBe("local\n");
+  });
+
+  test("warns not to re-run sync when origin added the same path as an untracked file", async () => {
+    const agentsPath = await addProjectWorktree(fx, "alpha");
+    await advanceOrigin(fx, "alpha", "clash.md");
+    await Bun.write(path.join(agentsPath, "clash.md"), "local\n");
+
+    const { errLines } = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+    const message = errLines.find((l) => l.includes("reconcile manually"))!;
+    expect(message).toContain("If a step fails, stop and do not re-run sync");
+    expect(message).toContain("git show 'stash@{0}^3:<path>'");
+
+    const steps = runPrintedSteps(message, fx.root);
+    expect(steps.exitCode).not.toBe(0);
+    expect(steps.stderr.toString()).toContain("already exists, no checkout");
+    expect((await git(["show", "stash@{0}^3:clash.md"], agentsPath)).stdout).toContain("local");
   });
 
   test("tells a refused project to re-run with a target that resolves to it alone", async () => {
@@ -207,12 +262,13 @@ describe("sync", () => {
     expect(message).toBeDefined();
     // Order matters: stash before the pull, pop after, so the uncommitted
     // changes aren't dropped by the reconciliation itself.
-    const stashIndex = message!.indexOf("git stash\n");
+    const stashIndex = message!.indexOf("git stash push --include-untracked\n");
     const pullIndex = message!.indexOf("git pull --no-rebase origin alpha");
     const popIndex = message!.indexOf("git stash pop");
     expect(stashIndex).toBeGreaterThan(-1);
     expect(pullIndex).toBeGreaterThan(stashIndex);
     expect(popIndex).toBeGreaterThan(pullIndex);
+    expect(message).toContain("resolve and commit the merge, then run `git stash pop` before re-running sync");
     expect(await dirtyCount(agentsPath)).toBe(1); // untouched: nothing was stashed or merged
   });
 

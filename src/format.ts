@@ -4,6 +4,9 @@ export function countLabel(count: number, noun: string, plural = `${noun}s`): st
   return `${count} ${count === 1 ? noun : plural}`;
 }
 
+// One POSIX shell word, for commands that are printed to be pasted.
+export const shellQuote = (word: string): string => (/^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
+
 export function shorten(value: string, width: number): string {
   if (value.length <= width) return value;
   if (width <= 3) return ".".repeat(width);

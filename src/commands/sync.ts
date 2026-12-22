@@ -1,5 +1,6 @@
 import path from "node:path";
 import { currentStateOverages, parentFreshness, readCurrentState, type CurrentStateStamp } from "../current-state";
+import { shellQuote } from "../format";
 import { aheadBehind, dirtyCount, git, hasOrigin, listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "../git";
 import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
 import { threadIds } from "../thread-graph";
@@ -27,12 +28,19 @@ function reconciliationMessage(name: string, agentsPath: string, branch: string,
     ? `has diverged from origin/${branch} — both sides have commits the other lacks`
     : `has local changes and origin/${branch} has moved`;
   const steps = [
-    `  cd ${agentsPath}`,
-    ...(dirty ? ["  git stash"] : []),
-    diverged ? `  git pull --no-rebase origin ${branch}` : `  git merge --ff-only origin/${branch}`,
+    `  cd ${shellQuote(agentsPath)}`,
+    ...(dirty ? ["  git stash push --include-untracked"] : []),
+    diverged ? `  git pull --no-rebase origin ${shellQuote(branch)}` : `  git merge --ff-only ${shellQuote(`origin/${branch}`)}`,
     ...(dirty ? ["  git stash pop"] : []),
   ];
-  return `${name} ${reason}; reconcile manually:\n${steps.join("\n")}\nThen re-run: ${rerun}`;
+  // A failed or conflicted `stash pop` keeps the stash, and a later sync would succeed without it.
+  const recovery = [
+    ...(diverged ? ["If the pull conflicts, resolve and commit the merge, then run `git stash pop` before re-running sync."] : []),
+    `If ${diverged ? "any other" : "a"} step fails, stop and do not re-run sync: stashed changes are still in the stash ` +
+      "(`git stash list`; read an untracked file with `git show 'stash@{0}^3:<path>'`). Merge by hand, then `git stash drop`.",
+  ];
+  const lines = [`${name} ${reason}; reconcile manually:`, ...steps, ...(dirty ? recovery : []), `Then re-run: ${rerun}`];
+  return lines.join("\n");
 }
 
 // The command a warning tells the user to run. The line's directory-name label can be
@@ -40,7 +48,7 @@ function reconciliationMessage(name: string, agentsPath: string, branch: string,
 function rerunCommand(all: ProjectWorktree[], wt: ProjectWorktree): string {
   const names = [wt.branch, path.basename(path.dirname(wt.path))];
   const target = names.find((candidate) => matchWorktrees(all, candidate).length === 1);
-  return target ? `marrow sync ${target}` : "marrow sync";
+  return target ? `marrow sync ${shellQuote(target)}` : "marrow sync";
 }
 
 // Advisory only: a listing failure reads as "nothing to report", never as a sync error.
