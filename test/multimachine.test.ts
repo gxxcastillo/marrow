@@ -98,6 +98,35 @@ describe("multi-machine attachment", () => {
     expect(remoteBeta.stdout).toBe(localBeta.stdout);
   });
 
+  test("named sync succeeds while another attached branch is only behind origin", async () => {
+    const alphaOnA = await makeProjectRepo(fx, "alpha", "ignored");
+    await expectCommandSuccess(() => attachCommand(alphaOnA, {}, fx.marrowHome, fx.toolRoot));
+    const charlieOnA = await makeProjectRepo(fx, "charlie", "ignored");
+    await expectCommandSuccess(() => attachCommand(charlieOnA, {}, fx.marrowHome, fx.toolRoot));
+
+    const machineBHome = await cloneVaultForSecondMachine(fx);
+    await expectCommandSuccess(async () => attachCommand(await secondProject(fx, "alpha"), {}, machineBHome, fx.toolRoot));
+    const charlieOnB = await secondProject(fx, "charlie");
+    await expectCommandSuccess(() => attachCommand(charlieOnB, {}, machineBHome, fx.toolRoot));
+
+    await Bun.write(path.join(alphaOnA, ".agents", "advance.md"), "advanced\n");
+    await expectCommandSuccess(() => syncCommand([], {}, fx.marrowHome));
+    const alphaOnOrigin = (await git(["rev-parse", "alpha"], fx.bareOrigin)).stdout;
+
+    // Once with nothing of its own to send, once with a commit made by this sync.
+    for (const change of [false, true]) {
+      if (change) await Bun.write(path.join(charlieOnB, ".agents", "note.md"), "note\n");
+      const { code, outLines, errLines } = await captureLogs(() => syncCommand(["charlie"], {}, machineBHome));
+      expect(code).toBe(0);
+      expect(outLines).toContain("push: ok");
+      expect(errLines.join("\n")).not.toContain("ERROR");
+      const local = await git(["rev-parse", "refs/heads/charlie"], vaultDir(machineBHome));
+      expect((await git(["rev-parse", "charlie"], fx.bareOrigin)).stdout).toBe(local.stdout);
+      expect((await git(["rev-parse", "alpha"], fx.bareOrigin)).stdout).toBe(alphaOnOrigin);
+    }
+    expect((await git(["rev-parse", "refs/heads/alpha"], vaultDir(machineBHome))).stdout).not.toBe(alphaOnOrigin);
+  });
+
   test("sync notes a shared thread prefix that a fast-forward brought in, once", async () => {
     const machineA = await makeProjectRepo(fx, "alpha", "ignored");
     await expectCommandSuccess(() => attachCommand(machineA, {}, fx.marrowHome, fx.toolRoot));

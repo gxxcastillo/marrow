@@ -148,6 +148,22 @@ export async function aheadBehind(cwd: string, branch: string): Promise<{ ahead:
   return { ahead, behind };
 }
 
+// True only when origin has exactly one push URL and it is the fetch URL, so that what a
+// tracking ref records as received also holds for the push destination. A failed query is false.
+export async function pushesToFetchUrl(cwd: string): Promise<boolean> {
+  const fetchUrl = await git(["remote", "get-url", "origin"], cwd);
+  const pushUrls = await git(["remote", "get-url", "--push", "--all", "origin"], cwd);
+  // `get-url origin` prints one URL, so equal output means exactly one push URL.
+  return fetchUrl.code === 0 && pushUrls.code === 0 && pushUrls.stdout === fetchUrl.stdout;
+}
+
+// True only when origin/<branch> exists and already contains the local tip, so a push of the
+// branch has nothing to send. A missing ref or a failed query is false.
+export async function containedInOrigin(cwd: string, branch: string): Promise<boolean> {
+  const res = await git(["merge-base", "--is-ancestor", `refs/heads/${branch}`, `refs/remotes/origin/${branch}`], cwd);
+  return res.code === 0;
+}
+
 export async function lastCommit(cwd: string): Promise<{ date: string; subject: string } | null> {
   const res = await git(["log", "-1", "--format=%ad|%s", "--date=short"], cwd);
   if (res.code !== 0 || res.stdout === "") return null;

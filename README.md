@@ -184,8 +184,9 @@ second machine). Nothing in a first attach requires it.
 **Remotes and visibility.** With an `origin` on the vault:
 
 - `marrow sync [name]` commits only the named worktrees. It then pushes every project
-  branch attached on this machine to `origin`. Branches never attached here are not
-  pushed. An unknown name or a missing worktree still exits 1, and the push still runs.
+  branch attached on this machine that has something to send to `origin`, so naming a
+  project does not limit what is pushed. Branches never attached here are not pushed. An
+  unknown name or a missing worktree still exits 1, and the push still runs.
   If `origin` rejects one branch, `sync` exits 1 and does not print `push: ok`, and the
   other attached branches still land.
 - `marrow attach` pushes its own branch.

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { currentStateOverages, parentFreshness, readCurrentState, type CurrentStateStamp } from "../current-state";
 import { shellQuote } from "../format";
-import { aheadBehind, dirtyCount, git, hasOrigin, listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "../git";
+import { aheadBehind, containedInOrigin, dirtyCount, git, hasOrigin, listProjectWorktrees, matchWorktrees, pushesToFetchUrl, vaultDir, type ProjectWorktree } from "../git";
 import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
 import { threadIds } from "../thread-graph";
 import { sharedPrefixes } from "../thread-refs";
@@ -98,10 +98,12 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
     }
   }
 
+  let fetchFailed = false;
   if (await hasOrigin(vault)) {
     const fetchRes = await git(["fetch", "--prune", "origin"], vault);
     if (fetchRes.code !== 0) {
       hadError = true;
+      fetchFailed = true;
       report(`fetch: WARN ${fetchRes.stderr}`, true);
     }
   }
@@ -170,12 +172,19 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
     // bare-cloned vault (`init --from`) mirrors every branch as a local head,
     // including ones never attached here. Pushing those stale heads fails
     // non-fast-forward the moment another machine advances them.
-    const pushBranches = all.map((wt) => wt.branch);
-    if (pushBranches.length === 0) {
+    const attached = all.map((wt) => wt.branch);
+    // A branch that is only behind origin has nothing to send, but naming it in the push gets
+    // it rejected as non-fast-forward. The tracking refs are not trusted after a failed fetch, or
+    // when a push goes anywhere other than the single URL they were fetched from.
+    const trustRefs = !fetchFailed && (await pushesToFetchUrl(vault));
+    const contained = !trustRefs ? attached.map(() => false) : await Promise.all(attached.map((branch) => containedInOrigin(vault, branch)));
+    const pushBranches = attached.filter((_, i) => !contained[i]);
+    if (attached.length === 0) {
       report("push: skipped (no project worktrees)");
     } else {
-      const pushRes = await git(["push", "origin", ...pushBranches], vault);
-      if (pushRes.code !== 0) {
+      // Never run with no refspec: `git push origin` would choose branches by config.
+      const pushRes = pushBranches.length > 0 ? await git(["push", "origin", ...pushBranches], vault) : null;
+      if (pushRes && pushRes.code !== 0) {
         hadError = true;
         report(`push: ERROR ${pushRes.stderr}`, true);
       } else {

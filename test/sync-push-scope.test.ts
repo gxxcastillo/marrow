@@ -141,3 +141,108 @@ describe("sync push scope", () => {
     expect(after.beta).toBe(local.beta);
   });
 });
+
+describe("sync pushes only branches with something to send", () => {
+  test("a branch equal to origin that gets a commit in this sync is pushed", async () => {
+    const s = await setup({ alphaUnpushed: false });
+    await Bun.write(path.join(s.alpha, "note.md"), "note\n");
+    const { code, outLines } = await captureLogs(() => syncCommand(["alpha"], {}, s.fx.marrowHome));
+    const after = await tips(s.fx.bareOrigin);
+    expect(code).toBe(0);
+    expect(outLines).toContain("push: ok");
+    const local = await tips(s.vault);
+    expect(local.alpha).not.toBe(s.before.alpha);
+    expect(after.alpha).toBe(local.alpha);
+    expect(after.beta).toBe(local.beta);
+  });
+
+  test("a branch with no remote ref is pushed, whether new or deleted on origin", async () => {
+    const s = await setup({ alphaUnpushed: false });
+    await git(["update-ref", "-d", "refs/heads/alpha"], s.fx.bareOrigin);
+    const gamma = path.join(s.fx.projectsRoot, "gamma", ".agents");
+    await git(["worktree", "add", "--orphan", "-b", "gamma", gamma], s.vault);
+    await git(["commit", "--allow-empty", "-q", "-m", "gamma: seed"], gamma);
+    const local = await tips(s.vault);
+    const { code, outLines } = await captureLogs(() => syncCommand([], {}, s.fx.marrowHome));
+    const after = await tips(s.fx.bareOrigin);
+    expect(code).toBe(0);
+    expect(outLines).toContain("push: ok");
+    expect(after.alpha).toBe(local.alpha);
+    expect(after.gamma).toBe(local.gamma);
+    expect(after.beta).toBe(local.beta);
+  });
+
+  test("a failed fetch pushes every attached branch and exits 1", async () => {
+    const s = await setup({ alphaUnpushed: false });
+    const local = await tips(s.vault);
+    // Fetch fails, push still reaches origin. alpha's tracking ref still says it is there.
+    await git(["remote", "set-url", "origin", path.join(s.fx.root, "nowhere.git")], s.vault);
+    await git(["remote", "set-url", "--push", "origin", s.fx.bareOrigin], s.vault);
+    await git(["update-ref", "-d", "refs/heads/alpha"], s.fx.bareOrigin);
+    const { code, errLines, outLines } = await captureLogs(() => syncCommand([], {}, s.fx.marrowHome));
+    const after = await tips(s.fx.bareOrigin);
+    expect(code).toBe(1);
+    expect(errLines.join("\n")).toContain("fetch: WARN");
+    expect(outLines).toContain("push: ok");
+    expect(after.alpha).toBe(local.alpha);
+    expect(after.beta).toBe(local.beta);
+  });
+
+  test("when origin already contains every branch, nothing is pushed and sync exits 0", async () => {
+    const s = await setup({ alphaUnpushed: false });
+    await git(["push", "-q", "origin", "beta"], s.vault);
+    // alpha only behind, beta equal. Any push attempt would fail in the pre-push hook.
+    const clone = path.join(s.fx.root, "other-machine");
+    await git(["clone", "-q", "-b", "alpha", s.fx.bareOrigin, clone], s.fx.root);
+    await setTestIdentity(clone);
+    await git(["commit", "--allow-empty", "-q", "-m", "remote alpha"], clone);
+    await git(["push", "-q", "origin", "alpha"], clone);
+    const onOrigin = await tips(s.fx.bareOrigin);
+    const hooks = path.join(s.fx.root, "hooks");
+    await Bun.write(path.join(hooks, "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await git(["config", "core.hooksPath", hooks], s.vault);
+
+    const { code, errLines, outLines } = await captureLogs(() => syncCommand(["beta"], {}, s.fx.marrowHome));
+    expect(code).toBe(0);
+    expect(outLines).toContain("push: ok");
+    expect(errLines).toEqual([]);
+    expect(await tips(s.fx.bareOrigin)).toEqual(onOrigin);
+  });
+});
+
+// The tracking refs describe the fetch URL only. Here they already contain both tips while a
+// push destination does not.
+describe("sync with push URLs other than the fetch URL", () => {
+  async function staleMirror(): Promise<{ s: Setup; mirror: string; local: Record<string, string> }> {
+    const s = await setup();
+    const mirror = path.join(s.fx.root, "mirror.git");
+    await git(["clone", "-q", "--bare", s.fx.bareOrigin, mirror], s.fx.root);
+    await git(["push", "-q", "origin", "alpha", "beta"], s.vault);
+    return { s, mirror, local: await tips(s.vault) };
+  }
+
+  test("a single differing push URL receives every attached branch", async () => {
+    const { s, mirror, local } = await staleMirror();
+    await git(["config", "remote.origin.pushurl", mirror], s.vault);
+    const { code, outLines } = await captureLogs(() => syncCommand(["alpha"], {}, s.fx.marrowHome));
+    const after = await tips(mirror);
+    expect(code).toBe(0);
+    expect(outLines).toContain("push: ok");
+    expect(after.alpha).toBe(local.alpha);
+    expect(after.beta).toBe(local.beta);
+  });
+
+  test("with two push URLs every attached branch reaches both, including the fetch repository's copy", async () => {
+    const { s, mirror, local } = await staleMirror();
+    await git(["config", "--add", "remote.origin.pushurl", s.fx.bareOrigin], s.vault);
+    await git(["config", "--add", "remote.origin.pushurl", mirror], s.vault);
+    const { code, outLines } = await captureLogs(() => syncCommand(["alpha"], {}, s.fx.marrowHome));
+    expect(code).toBe(0);
+    expect(outLines).toContain("push: ok");
+    for (const dest of [s.fx.bareOrigin, mirror]) {
+      const after = await tips(dest);
+      expect(after.alpha).toBe(local.alpha);
+      expect(after.beta).toBe(local.beta);
+    }
+  });
+});

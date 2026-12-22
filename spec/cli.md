@@ -365,15 +365,26 @@ measurement that exceeds its limit, whether or not the commit touched the file. 
 the exit code, commit, and push unaffected. A clean project stays silent.
 
 After every target has been processed (regardless of per-project failures), `sync` pushes
-every project branch attached on this machine — `git push origin <branch>...` over the
-full local worktree list, not just the named targets — run once from
-`<MARROW_HOME>/vault.git`. This is scoped deliberately: `init --from`'s bare clone mirrors
+every project branch attached on this machine that has something to send — `git push origin
+<branch>...` over the full local worktree list, not just the named targets — run once from
+`<MARROW_HOME>/vault.git`. Naming a project therefore doesn't limit what leaves the machine.
+This is scoped deliberately: `init --from`'s bare clone mirrors
 every branch as a local head, including branches this machine has never attached, and
 pushing `--all` would push those stale local heads too, failing non-fast-forward the
 moment another machine has advanced one of them. If `origin` isn't configured, the push is
 skipped with a warning (not a failure); with no project worktrees attached, it is skipped
 as well. Concurrent syncs of the same project serialize on git's own lock. A lock failure
 is reported as an error and makes the command exit `1`. Retrying it is safe.
+
+A branch has nothing to send when `origin` has exactly one push URL equal to its fetch URL
+(`git remote get-url --push --all origin` against `git remote get-url origin`), `origin/<branch>`
+exists, and the local tip, read after this run's commits, equals it or is its ancestor. With a
+different push URL, several push URLs, or a failed URL query, every attached branch is pushed,
+because the tracking ref says nothing about the push destinations. Such a branch is left out of the push, because
+git rejects a branch that is only behind as non-fast-forward. A branch with no remote ref (not
+yet pushed, or pruned) is pushed, as is one whose ancestry query fails. If the fetch failed,
+every attached branch is pushed and the command still exits `1`. When no attached branch has
+anything to send, `git push` is not run and `sync` prints `push: ok`.
 
 The push runs after the targets whatever happened to them: an unknown name or a missing
 worktree still exits `1`, and the push still runs and prints `push: ok` when it succeeds.
