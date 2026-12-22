@@ -5,7 +5,7 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { ID_RE, parseThread, type ThreadRecord } from "./thread-record";
-import { healRefs } from "./thread-refs";
+import { healRefs, sharedPrefixes } from "./thread-refs";
 
 export { resolveRef, type Resolved } from "./thread-refs";
 
@@ -23,15 +23,19 @@ type Entry = Pick<Dirent, "name" | "isFile" | "isSymbolicLink">;
 const isMdFile = (e: Entry): boolean => (e.isFile() || e.isSymbolicLink()) && e.name.endsWith(".md");
 export const isRecordFile = (e: Entry): boolean => isMdFile(e) && ID_RE.test(e.name.slice(0, -3));
 
-export async function hasThreadFiles(agentsPath: string): Promise<boolean> {
+// Ids of the record files by name alone, without reading them.
+export async function threadIds(agentsPath: string): Promise<string[]> {
   try {
-    return (await readdir(path.join(agentsPath, THREADS_DIR), { withFileTypes: true })).some(isRecordFile);
+    const entries = await readdir(path.join(agentsPath, THREADS_DIR), { withFileTypes: true });
+    return entries.filter(isRecordFile).map((e) => e.name.slice(0, -3));
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
     throw err;
   }
 }
+
+export const hasThreadFiles = async (agentsPath: string): Promise<boolean> => (await threadIds(agentsPath)).length > 0;
 
 export function sha256Hex(bytes: Uint8Array | string): string {
   return new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
@@ -94,7 +98,7 @@ export async function loadThreads(agentsPath: string): Promise<LoadedThreads> {
 // set aside on purpose, so it does not ask for attention). A project with no threads/
 // directory is healthy.
 // `hasRecordFiles` is what `hasThreadFiles` answers, taken from the same listing.
-export interface ThreadHealth { invalid: string[]; stale: string[]; temps: string[]; userBlockers: Array<{ id: string; text: string }>; hasRecordFiles: boolean }
+export interface ThreadHealth { invalid: string[]; stale: string[]; temps: string[]; userBlockers: Array<{ id: string; text: string }>; hasRecordFiles: boolean; sharedPrefixes: ReturnType<typeof sharedPrefixes> }
 export async function threadHealth(agentsPath: string): Promise<ThreadHealth> {
   const { records, problems, stale: staleRefs, temps, candidates } = await loadThreads(agentsPath);
   const invalid = [...new Set([...problems, ...graphProblems(records)].map((p) => p.file))].sort();
@@ -103,7 +107,7 @@ export async function threadHealth(agentsPath: string): Promise<ThreadHealth> {
     .filter((l) => l.record.user_blocker !== null && (l.record.status === "open" || l.record.status === "active"))
     .sort(byPriority)
     .map((l) => ({ id: l.record.id, text: l.record.user_blocker as string }));
-  return { invalid, stale, temps, userBlockers, hasRecordFiles: candidates > 0 };
+  return { invalid, stale, temps, userBlockers, hasRecordFiles: candidates > 0, sharedPrefixes: sharedPrefixes(records.keys()) };
 }
 
 // Returns one cycle (as a closed id path) reachable through `next`, or null.

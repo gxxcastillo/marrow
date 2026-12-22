@@ -2,6 +2,8 @@ import path from "node:path";
 import { currentStateOverages, parentFreshness, readCurrentState, type CurrentStateStamp } from "../current-state";
 import { aheadBehind, dirtyCount, git, hasOrigin, listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "../git";
 import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
+import { threadIds } from "../thread-graph";
+import { sharedPrefixes } from "../thread-refs";
 
 export interface SyncOptions {
   message?: string;
@@ -40,6 +42,9 @@ function rerunCommand(all: ProjectWorktree[], wt: ProjectWorktree): string {
   const target = names.find((candidate) => matchWorktrees(all, candidate).length === 1);
   return target ? `marrow sync ${target}` : "marrow sync";
 }
+
+// Advisory only: a listing failure reads as "nothing to report", never as a sync error.
+const sharedThreadPrefixes = async (agentsPath: string) => sharedPrefixes(await threadIds(agentsPath).catch(() => []));
 
 // Check stamp format on write and compare with the parent when a valid stamp was left alone.
 async function stampWarning(name: string, agentsPath: string, stamp: CurrentStateStamp | null, rerun: string): Promise<string | null> {
@@ -112,9 +117,14 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
         if (dirtyBeforePull > 0 || syncState.ahead > 0) {
           throw new Error(reconciliationMessage(name, wt.path, wt.branch, dirtyBeforePull > 0, syncState.ahead > 0, rerunCommand(all, wt)));
         }
+        const sharedBefore = new Set((await sharedThreadPrefixes(wt.path)).map((s) => s.prefix));
         const fastForward = await git(["merge", "--ff-only", `origin/${wt.branch}`], wt.path);
         if (fastForward.code !== 0) throw new Error(`fast-forward failed: ${fastForward.stderr}`);
         report(`${name}: fast-forwarded`);
+        for (const shared of await sharedThreadPrefixes(wt.path)) {
+          if (sharedBefore.has(shared.prefix)) continue;
+          report(`${name}: note: pulled threads ${shared.ids.join(", ")} share the prefix ${shared.prefix}; refer to them by full id`, true);
+        }
       }
       const dirty = await dirtyCount(wt.path);
       if (dirty === 0) continue;

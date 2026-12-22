@@ -346,6 +346,12 @@ A valid `@no-HEAD` stamp, a parent without Git history, a bare or ignored parent
 parent that could not be measured also skip the comparison.
 These messages leave the exit code, commit, and push unaffected.
 
+After fast-forwarding a project, `sync` prints one `note:` line on stderr for each thread
+prefix that two or more `threads/<id>.md` files now share and did not share before the
+fast-forward. The line names the full ids. Refer to those threads by full id
+(`thread` → Refs). A prefix that was already shared is not repeated; `doctor` keeps reporting
+it while the records are valid. The note leaves the exit code, commit, and push unaffected.
+
 After committing a project, `sync` also warns on stderr when `current-state.md` exceeds
 either of the size limits reported by `status`. The `WARN` names the project and each
 measurement that exceeds its limit, whether or not the commit touched the file. It leaves
@@ -791,6 +797,7 @@ project are summarized as one `OK` line rather than one per project. Output ends
 | No other `.md` file sits directly in a project worktree's root outside the four names `../CONVENTION.md` → Files recognizes there (`README.md`, `current-state.md`, `deferred-items.md`, `agent-notes.md`); a root `*-plan.md` file is reported separately, by the check above, never by this one | WARN per project, naming the count and file names, with recasting into `plans/`, `research/`, or `analysis/`, canonizing, or deleting as the remediation — marrow cannot say from a name alone which applies. Never FAIL, same reasoning as the plan-file check above |
 | Every project worktree contains the required `current-state.md` resumption record with a well-formed line beginning `As of YYYY-MM-DD (@<short-sha> + <parent commit subject>)` (`@no-HEAD` is also valid)                                          | WARN per project missing `.agents/current-state.md` or carrying a malformed stamp, with `marrow sync <project>` after correction                                        |
 | No `threads/*.md` record is invalid and no reserved `threads/.tmp-*` file remains (`thread` → Status and doctor). A project with no `threads/` directory passes                                                                 | WARN per project, naming the file count and names, with editing or deleting them by hand as the remediation. Never FAIL — it blocks only `thread` mutations, not marrow    |
+| No two thread records in one project share a five-character prefix (`thread` → Refs)                                                                                                                                            | WARN once per shared prefix per project, naming the full ids, with referring to them by full id as the remediation. Never FAIL — full ids still work                       |
 | `origin` remote is configured on `<MARROW_HOME>/vault.git`                                                                                                                                                                    | WARN if absent                                                                                                                                                          |
 | `origin` is reachable (`git ls-remote origin`; no `--exit-code`, so a reachable remote with zero refs — e.g. before the first `marrow publish` — is not misreported as unreachable) | FAIL if unreachable                                                                                                                                                     |
 | `origin` refs can be refreshed (`git fetch --prune origin`)                                                                                                                                                                   | FAIL if fetch fails                                                                                                                                                     |
@@ -1024,6 +1031,7 @@ resolves to `ar389-new-title`, and the command prints `thread: ar389-old-title i
 ar389-new-title` to stderr. A ref that matches several threads exits `1` and lists them.
 That includes a prefix that two threads share (the same day code and `RR` chosen on two
 machines, or reused after a day's 100 pairs are taken): the full id still works.
+`doctor` reports a shared prefix, and `sync` notes one that a fast-forward brought in.
 An unknown ref exits `1`. Mutations resolve every ref against the graph loaded under the writer
 lock (Write protocol), not against an earlier read. A rename or a new thread that lands before
 the lock is taken is therefore seen: the ref resolves again, or is refused as unknown or
@@ -1255,7 +1263,8 @@ thread by its old phrase` signal when records refer to a renamed thread by its o
 project naming invalid records and leftover reserved temp files (`threads/.tmp-*`), with
 the repair stated as editing or deleting them by hand. It adds a second `WARN` naming
 records that refer to a renamed thread by its old phrase, with `marrow thread tidy` as the
-repair. A project with no `threads/`
+repair. It adds one `WARN` per five-character prefix that two or more records share, naming the
+full ids. A project with no `threads/`
 directory is neither flagged nor required to have one. Neither command validates
 anything beyond record structure and graph rules.
 

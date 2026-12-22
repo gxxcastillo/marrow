@@ -7,6 +7,7 @@ import { syncCommand } from "../src/commands/sync";
 import { git, listProjectWorktrees, vaultDir } from "../src/git";
 import { makeFixture, makeProjectRepo, setTestIdentity, type Fixture } from "./fixtures";
 import { captureLogs } from "./helpers";
+import { seedThread } from "./thread-seed";
 
 const BRANCH = "alpha";
 
@@ -95,5 +96,35 @@ describe("multi-machine attachment", () => {
     const remoteBeta = await git(["rev-parse", "origin/beta"], vaultDir(machineBHome));
     const localBeta = await git(["rev-parse", "refs/heads/beta"], vaultDir(machineBHome));
     expect(remoteBeta.stdout).toBe(localBeta.stdout);
+  });
+
+  test("sync notes a shared thread prefix that a fast-forward brought in, once", async () => {
+    const machineA = await makeProjectRepo(fx, "alpha", "ignored");
+    await expectCommandSuccess(() => attachCommand(machineA, {}, fx.marrowHome, fx.toolRoot));
+    const agentsA = path.join(machineA, ".agents");
+    await seedThread(agentsA, "kt237-fleet-compaction");
+    await expectCommandSuccess(() => syncCommand([], {}, fx.marrowHome));
+
+    const machineBHome = await cloneVaultForSecondMachine(fx);
+    const machineB = await secondProject(fx, "alpha");
+    await expectCommandSuccess(() => attachCommand(machineB, {}, machineBHome, fx.toolRoot));
+    const agentsB = path.join(machineB, ".agents");
+    await seedThread(agentsB, "kt237-vault-layout");
+    await expectCommandSuccess(() => syncCommand([], {}, machineBHome));
+
+    const pulled = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+    expect(pulled.code).toBe(0);
+    expect(pulled.outLines).toContain("alpha: fast-forwarded");
+    expect(pulled.errLines.filter((line) => line.includes("share the prefix"))).toEqual([
+      "alpha: note: pulled threads kt237-fleet-compaction, kt237-vault-layout share the prefix kt237; refer to them by full id",
+    ]);
+
+    // A later fast-forward over an already shared prefix says nothing about it.
+    await seedThread(agentsB, "kt238-other");
+    await expectCommandSuccess(() => syncCommand([], {}, machineBHome));
+    const again = await captureLogs(() => syncCommand([], {}, fx.marrowHome));
+    expect(again.code).toBe(0);
+    expect(again.outLines).toContain("alpha: fast-forwarded");
+    expect(again.errLines.join("\n")).not.toContain("share the prefix");
   });
 });

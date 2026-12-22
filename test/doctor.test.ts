@@ -18,6 +18,7 @@ import {
   type Fixture,
 } from "./fixtures";
 import { captureLogs } from "./helpers";
+import { seedThread } from "./thread-seed";
 
 describe("doctor", () => {
   let fx: Fixture;
@@ -447,6 +448,21 @@ describe("doctor", () => {
     expect(code).toBe(0);
     expect(outLines.some((l) => l.startsWith("FAIL"))).toBe(false);
     expect(outLines).toContain("OK    origin is reachable");
+  });
+
+  test("warns once per prefix that two threads share, without failing", async () => {
+    const agents = await addProjectWorktree(fx, "alpha");
+    await seedThread(agents, "kt237-fleet-compaction");
+    await seedThread(agents, "kt237-vault-layout");
+    await seedThread(agents, "kt238-other");
+
+    const { code, outLines } = await captureLogs(() => doctorCommand(fx.marrowHome, fx.toolRoot));
+    const shared = outLines.filter((l) => l.includes("share the prefix"));
+
+    expect(code).toBe(0);
+    expect(shared).toEqual([
+      "WARN  alpha: threads kt237-fleet-compaction, kt237-vault-layout share the prefix kt237; refer to them by full id",
+    ]);
   });
 
   test("warns when there is no origin remote", async () => {

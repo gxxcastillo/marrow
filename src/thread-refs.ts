@@ -38,6 +38,13 @@ export function healRefs(records: Records): Array<{ id: string; message: string 
   return stale;
 }
 
+// The groups of ids that share a prefix, one per prefix, each sorted, in prefix order. Such a
+// prefix names no single thread, so `doctor` and `sync` report it.
+export function sharedPrefixes(ids: Iterable<string>): Array<{ prefix: string; ids: string[] }> {
+  const groups = Map.groupBy([...ids].sort(), prefixOf);
+  return [...groups].filter(([, members]) => members.length > 1).map(([prefix, members]) => ({ prefix, ids: members }));
+}
+
 const MIN_PREFIX = 3;
 
 export type Resolved = { id: string; renamedFrom?: string } | { error: string };

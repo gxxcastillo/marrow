@@ -141,6 +141,10 @@ export async function checkProjectWorktrees(
       warn(`${wt.branch}: threads/ has ${countLabel(threads.stale.length, "record")} naming a renamed thread by its old phrase (${threads.stale.join(", ")}); run \`marrow thread tidy\``);
     }
     if (found.length === 0 && threads.stale.length === 0) healthyThreads++;
+    // Valid records, so not counted against the line above; only the prefix shortcut is lost.
+    for (const shared of threads.sharedPrefixes) {
+      warn(`${wt.branch}: threads ${shared.ids.join(", ")} share the prefix ${shared.prefix}; refer to them by full id`);
+    }
   }
   if (ignoredParents === presentWorktrees.length && presentWorktrees.length > 0) {
     ok(`.agents ignored for ${countLabel(presentWorktrees.length, "project parent")}`);
