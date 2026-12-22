@@ -63,6 +63,12 @@ export async function parentChanges(parentPath: string): Promise<ParentChanges> 
   }
 }
 
+// Takes the result of `rev-parse --is-inside-work-tree`. A bare repository, also one reached
+// through a `.git` file, exits 0 and prints "false": it has no work tree.
+export function hasWorkTree(inside: { code: number; stdout: string }): boolean {
+  return inside.code === 0 && inside.stdout.trim() !== "false";
+}
+
 // The classification of `parentChanges` without running `git status` in the common case:
 // "work-tree" stands for a parent that would be measured. Only a parent that `check-ignore`
 // matches, which is rare, pays for the full `parentChanges` so the "ignored" rule (an empty
@@ -72,7 +78,7 @@ export async function parentKind(parentPath: string): Promise<ParentChanges["kin
   try {
     const inside = await gitIsolated(["rev-parse", "--is-inside-work-tree"], parentPath);
     if (inside.code !== 0) return isNoRepoError(inside.stderr) ? "no-repo" : "unknown";
-    if (inside.stdout.trim() === "false") return "no-repo";
+    if (!hasWorkTree(inside)) return "no-repo";
     const ignored = await gitIsolated(["check-ignore", "-q", "."], parentPath);
     if (ignored.code === 1) return "work-tree";
     if (ignored.code !== 0) return "unknown";

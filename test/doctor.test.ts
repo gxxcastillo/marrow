@@ -384,6 +384,21 @@ describe("doctor", () => {
     expect(code).toBe(0);
   });
 
+  test("does not fail a bare-container parent, which has no work tree", async () => {
+    const projectDir = path.join(fx.projectsRoot, "container");
+    await mkdir(projectDir, { recursive: true });
+    await git(["init", "-q", "--bare", "-b", "main", ".bare"], projectDir);
+    await writeFile(path.join(projectDir, ".git"), "gitdir: ./.bare\n");
+    const { code: addCode } = await captureLogs(() =>
+      attachCommand(projectDir, { id: "local/container" }, fx.marrowHome, fx.toolRoot),
+    );
+    expect(addCode).toBe(0);
+
+    const { code, outLines } = await captureLogs(() => doctorCommand(fx.marrowHome, fx.toolRoot));
+    expect(outLines.some((l) => l.startsWith("FAIL"))).toBe(false);
+    expect(code).toBe(0);
+  });
+
   test("fails when a project's parent repo does not ignore .agents", async () => {
     const projectDir = path.join(fx.projectsRoot, "leaky");
     await mkdir(projectDir, { recursive: true });
@@ -400,6 +415,27 @@ describe("doctor", () => {
     const { code, outLines } = await captureLogs(() => doctorCommand(fx.marrowHome, fx.toolRoot));
     expect(code).toBe(1);
     expect(outLines.some((l) => l.startsWith("FAIL") && l.includes("does not ignore"))).toBe(true);
+  });
+
+  test("judges a parent's ignore rules under an inherited GIT_DIR", async () => {
+    const projectDir = path.join(fx.projectsRoot, "leaky");
+    await mkdir(projectDir, { recursive: true });
+    await git(["init", "-q", "-b", "main"], projectDir);
+    const agentsPath = path.join(projectDir, ".agents");
+    await git(["worktree", "add", "--orphan", "-b", "leaky", agentsPath], vaultDir(fx.marrowHome));
+    await setTestIdentity(agentsPath);
+    await git(["commit", "--allow-empty", "-q", "-m", "seed"], agentsPath);
+
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = vaultDir(fx.marrowHome);
+    try {
+      const { code, outLines } = await captureLogs(() => doctorCommand(fx.marrowHome, fx.toolRoot));
+      expect(outLines.some((l) => l.startsWith("FAIL") && l.includes("does not ignore"))).toBe(true);
+      expect(code).toBe(1);
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
   });
 
   test("passes origin reachability for a configured origin nothing has been pushed to yet", async () => {

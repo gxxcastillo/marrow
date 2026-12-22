@@ -1,7 +1,8 @@
 import path from "node:path";
 import { needsClaudeRedirect } from "./claude-redirect";
-import { git, type ProjectWorktree } from "./git";
+import { gitIsolated, type ProjectWorktree } from "./git";
 import { countLabel, displayPath } from "./format";
+import { hasWorkTree } from "./parent-status";
 import { misplacedPlanFiles, unrecognizedRootFiles } from "./layout";
 import { readCurrentState } from "./current-state";
 import { persistenceBlockStatus } from "./memory-files";
@@ -35,12 +36,12 @@ export async function checkProjectWorktrees(
     const projectDir = path.dirname(wt.path);
 
     // `attach` supports creating a fresh worktree in a plain directory; a parent
-    // that is not a git repo has nothing to ignore .agents into.
-    const inRepo = await git(["rev-parse", "--is-inside-work-tree"], projectDir);
-    if (inRepo.code !== 0) {
+    // with no work tree (no git repo, or a bare container) has nothing to ignore .agents into.
+    const inRepo = await gitIsolated(["rev-parse", "--is-inside-work-tree"], projectDir);
+    if (!hasWorkTree(inRepo)) {
       ignoredParents++;
     } else {
-      const ignored = await git(["check-ignore", "-q", "--", ".agents"], projectDir);
+      const ignored = await gitIsolated(["check-ignore", "-q", "--", ".agents"], projectDir);
       if (ignored.code === 0) ignoredParents++;
       else fail(`${wt.branch}: parent repo (${projectDir}) does not ignore .agents`);
     }
