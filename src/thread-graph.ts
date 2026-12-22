@@ -1,9 +1,11 @@
 // Loading a project's thread records and validating the graph between them.
-// Structural checks only: marrow never reads a thread body (spec/architecture.md).
+// Structural checks only: marrow never interprets a thread body. Its one content scan is for
+// conflict markers (spec/architecture.md).
 
 import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { hasConflictMarkers } from "./conflicts";
 import { ID_RE, parseThread, type ThreadRecord } from "./thread-record";
 import { healRefs, sharedPrefixes } from "./thread-refs";
 
@@ -48,16 +50,18 @@ const problem = (id: string, message: string): Problem => ({ file: `${THREADS_DI
 // references to a thread's old name, already pointed at its current id.
 // One directory listing serves the whole load. `temps` are reserved temp entries of any type,
 // sorted. `candidates` counts the validly named files and symlinks, whether or not they parse.
-export interface LoadedThreads { records: Records; problems: Problem[]; stale: Problem[]; temps: string[]; candidates: number }
+// `marked` names the record files that hold conflict markers, parsed or not.
+export interface LoadedThreads { records: Records; problems: Problem[]; stale: Problem[]; temps: string[]; candidates: number; marked: string[] }
 export async function loadThreads(agentsPath: string): Promise<LoadedThreads> {
   const dir = path.join(agentsPath, THREADS_DIR);
   const records: Records = new Map();
   const problems: Problem[] = [];
+  const marked: string[] = [];
   let dirents;
   try {
     dirents = await readdir(dir, { withFileTypes: true });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { records, problems, stale: [], temps: [], candidates: 0 };
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { records, problems, stale: [], temps: [], candidates: 0, marked };
     throw err;
   }
   const temps = dirents.map((e) => e.name).filter((n) => n.startsWith(TEMP_PREFIX)).sort();
@@ -79,6 +83,7 @@ export async function loadThreads(agentsPath: string): Promise<LoadedThreads> {
       problems.push({ file, message: `cannot read file (${(err as NodeJS.ErrnoException).code ?? "error"})` });
       continue;
     }
+    if (hasConflictMarkers(bytes)) marked.push(file);
     let text: string;
     try {
       text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -90,7 +95,7 @@ export async function loadThreads(agentsPath: string): Promise<LoadedThreads> {
     if (parsed.ok) records.set(id, { record: parsed.record, body: parsed.body, framing: parsed.framing, hash: sha256Hex(bytes) });
     else problems.push({ file, message: parsed.error });
   }
-  return { records, problems, stale: healRefs(records).map((s) => problem(s.id, s.message)), temps, candidates };
+  return { records, problems, stale: healRefs(records).map((s) => problem(s.id, s.message)), temps, candidates, marked };
 }
 
 // What `status` and `doctor` report: files with problems (parse or graph), leftover

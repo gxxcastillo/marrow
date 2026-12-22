@@ -3,7 +3,7 @@ import { listProjectWorktrees, vaultDir } from "../git";
 import { clearProgress, countLabel, displayPath, shorten, showProgress } from "../format";
 import { unattachedBranches } from "../vault";
 import { parentChanges, parentStatusLines, type ParentChanges } from "../parent-status";
-import { addCounts, collectProject, emptyCounts, failureReason, type Blocker } from "../status-collect";
+import { addCounts, collectProject, emptyCounts, failureReason, REASON_WIDTH, type Blocker } from "../status-collect";
 
 const PROGRESS_LINE = "checking project status...";
 // A floor, not a target: below this, LAST COMMIT (the most diagnostic column —
@@ -46,9 +46,6 @@ function printRows(rows: string[][]): void {
   console.log(format(widths.map((width) => "-".repeat(width))));
   for (const row of rows) console.log(format(row));
 }
-
-// Longest failure reason shown in the STATUS cell; the full line is cut earlier by failureReason.
-const REASON_WIDTH = 60;
 
 export async function statusCommand(marrowHome: string): Promise<number> {
   const progressShown = showProgress(PROGRESS_LINE);
@@ -97,10 +94,13 @@ export async function statusCommand(marrowHome: string): Promise<number> {
 
   clearProgress(progressShown, PROGRESS_LINE);
   // An unavailable project has no measured changes or sync state, so the
-  // whole-report "all clean" and "all synced" claims are withheld.
+  // whole-report "all clean" and "all synced" claims are withheld. A conflicted or
+  // unchecked project withholds "all clean" too.
   const changeSummary = [
     missingBranches.length > 0 ? `${missingBranches.length} missing` : "",
     unavailable.length > 0 ? `${unavailable.length} unavailable (blockers not counted)` : "",
+    totals.conflicted > 0 ? `${totals.conflicted} with conflicted files` : "",
+    totals.unchecked > 0 ? `${totals.unchecked} with conflict check failed` : "",
     totals.dirty > 0 ? `${totals.dirty} with uncommitted changes` : "",
   ].filter(Boolean);
   const changes = changeSummary.join(", ") || "all clean";

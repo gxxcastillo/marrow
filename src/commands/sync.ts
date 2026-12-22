@@ -2,6 +2,7 @@ import path from "node:path";
 import { currentStateOverages, parentFreshness, readCurrentState, type CurrentStateStamp } from "../current-state";
 import { shellQuote } from "../format";
 import { aheadBehind, containedInOrigin, dirtyCount, git, hasOrigin, listProjectWorktrees, matchWorktrees, pushesToFetchUrl, vaultDir, type ProjectWorktree } from "../git";
+import { refuseConflicted, stageUnconflicted, type SyncHooks } from "../sync-conflicts";
 import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
 import { threadIds } from "../thread-graph";
 import { sharedPrefixes } from "../thread-refs";
@@ -79,7 +80,7 @@ async function stampWarning(name: string, agentsPath: string, stamp: CurrentStat
     `(refreshing the stamp alone certifies state nobody checked), then re-run: ${rerun}`;
 }
 
-export async function syncCommand(targets: string[], opts: SyncOptions, marrowHome: string): Promise<number> {
+export async function syncCommand(targets: string[], opts: SyncOptions, marrowHome: string, hooks: SyncHooks = {}): Promise<number> {
   const vault = vaultDir(marrowHome);
   const all = await listProjectWorktrees(vault);
 
@@ -121,6 +122,9 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
       continue;
     }
     try {
+      // First: a conflicted checkout is not told to stash, fast-forwarded, or staged.
+      const target = { name, agentsPath: wt.path, branch: wt.branch, rerun: rerunCommand(all, wt) };
+      await refuseConflicted(target);
       const syncState = await aheadBehind(wt.path, wt.branch);
       if (syncState?.behind) {
         const dirtyBeforePull = await dirtyCount(wt.path);
@@ -139,8 +143,7 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
       const dirty = await dirtyCount(wt.path);
       if (dirty === 0) continue;
 
-      const addRes = await git(["add", "-A"], wt.path);
-      if (addRes.code !== 0) throw new Error(addRes.stderr);
+      await stageUnconflicted(target, hooks);
 
       const message = opts.message ? `${name}: ${opts.message}` : `${name}: sync ${isoLocal()}`;
       const commitRes = await git(["commit", "-m", message], wt.path);

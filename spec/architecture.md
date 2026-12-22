@@ -234,6 +234,11 @@ to gitignore, since there's no enclosing repo to accidentally track it into.
   verification proves the work was done, and never infers duplicates or relationships
   from prose.
 
+  One narrow exception to not reading bodies: marrow scans memory Markdown, thread bodies
+  included, for conflict markers only (`cli.md` → `sync` → Conflicted files), so that a
+  half-merged file is reported and not committed. It still never interprets prose or
+  resolves conflicts.
+
   This is a criterion, not a list, so a proposed signal can be tested against it rather
   than argued from precedent. What it rules out is a *content-derived* type system — a
   `plan` that marrow tells apart from an `analysis` by what the document *says* requires

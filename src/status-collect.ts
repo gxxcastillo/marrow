@@ -1,6 +1,7 @@
 import path from "node:path";
 import { aheadBehind, dirtyCount, lastCommit } from "./git";
-import { countLabel, displayPath } from "./format";
+import { conflictedFiles } from "./conflicts";
+import { countLabel, displayPath, shorten } from "./format";
 import { memoryWeight, WEIGHT_THRESHOLD_BYTES } from "./memory-weight";
 import { currentStateOverages, parentFreshness, readCurrentState } from "./current-state";
 import { blockedOnYouLines } from "./memory-files";
@@ -18,6 +19,8 @@ export interface ProjectCounts {
   heavy: number;
   ignored: number;
   unmeasured: number;
+  conflicted: number;
+  unchecked: number;
 }
 
 export interface Blocker {
@@ -32,7 +35,7 @@ export interface CollectedProject {
 }
 
 export function emptyCounts(): ProjectCounts {
-  return { dirty: 0, unpushed: 0, ahead: 0, behind: 0, stale: 0, unstamped: 0, oversized: 0, heavy: 0, ignored: 0, unmeasured: 0 };
+  return { dirty: 0, unpushed: 0, ahead: 0, behind: 0, stale: 0, unstamped: 0, oversized: 0, heavy: 0, ignored: 0, unmeasured: 0, conflicted: 0, unchecked: 0 };
 }
 
 export function addCounts(total: ProjectCounts, part: ProjectCounts): void {
@@ -68,6 +71,9 @@ function formatWeight(bytes: number): string {
   return `${(mb / 1024).toFixed(1)}G`;
 }
 
+// Longest failure reason shown in the STATUS cell; the full line is cut earlier by failureReason.
+export const REASON_WIDTH = 60;
+
 // Runs every memory probe for one attached worktree. Nothing is shared with the
 // caller until this returns, so a throw leaves no partial row, blocker or count.
 export async function collectProject(wt: { path: string; branch: string }, parent?: ParentChanges): Promise<CollectedProject> {
@@ -78,6 +84,17 @@ export async function collectProject(wt: { path: string; branch: string }, paren
   const commit = await lastCommit(wt.path);
   const state = await readCurrentState(wt.path);
   const signals: string[] = [];
+  // Caught here so a failed check keeps the project's other signals and never reads as clean.
+  try {
+    const conflicted = await conflictedFiles(wt.path);
+    if (conflicted.length > 0) {
+      counts.conflicted++;
+      signals.push(`conflicted (${countLabel(conflicted.length, "file")})`);
+    }
+  } catch (err) {
+    counts.unchecked++;
+    signals.push(`conflict check failed (${shorten(failureReason(err), REASON_WIDTH)})`);
+  }
   if (state?.stamp) {
     const freshness = await parentFreshness(path.dirname(wt.path), state.stamp, parent);
     if (freshness.kind === "stale") {

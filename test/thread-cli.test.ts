@@ -669,3 +669,68 @@ describe("refs resolve under the lock", () => {
     expect(await footprint(agents)).toEqual(before);
   });
 });
+
+describe("conflict markers", () => {
+  const MARKED = "<<<<<<< Updated upstream\nours\n=======\ntheirs\n>>>>>>> Stashed changes\n";
+  const warning = (id: string) => `thread: WARN threads/${id}.md has conflict markers; resolve them by hand`;
+  const gitOk = async (...args: string[]) => expect((await git(args, agents)).code).toBe(0);
+  const append = async (id: string, text: string) => writeFile(file(id), (await readFile(file(id), "utf8")) + text);
+  const commit = async (message: string) => {
+    await gitOk("add", "-A");
+    await gitOk("commit", "-qm", message);
+  };
+
+  test("a conflicted stash pop: list and show warn on stderr, stdout and exit code as before", async () => {
+    await setTestIdentity(agents);
+    const id = await created("Alpha");
+    const other = await created("Beta");
+    await commit("base");
+    const before = (await thread("list")).outLines;
+    await append(id, "stashed\n");
+    await gitOk("stash", "push");
+    await append(id, "committed\n");
+    await commit("theirs");
+    expect((await git(["stash", "pop"], agents)).code).not.toBe(0);
+
+    const list = await thread("list");
+    expect(list.code).toBe(0);
+    expect(list.outLines).toEqual(before);
+    expect(list.errLines).toEqual([warning(id)]);
+    for (const ref of [id, other]) {
+      const show = await thread("show", ref);
+      expect(show.code).toBe(0);
+      expect(show.errLines).toEqual([warning(id)]);
+      expect(show.outLines.join("\n")).not.toContain("WARN");
+    }
+    expect((await jsonOf("show", id)).body).toContain("<<<<<<< ");
+    expect((await thread("list", "--state", "closed")).errLines).toEqual([warning(id)]);
+  });
+
+  test("a marked file that does not parse, or is not UTF-8, is still named", async () => {
+    const id = await created("Alpha");
+    await writeFile(file("aa990-unparsed"), MARKED);
+    await writeFile(file("aa991-binary"), Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.from(MARKED)]));
+    const warnings = [warning("aa990-unparsed"), warning("aa991-binary")];
+
+    const list = await thread("list");
+    expect(list.code).toBe(1);
+    expect(lines(list)).toEqual([`${id}  P2  open  Alpha`]);
+    expect(list.errLines).toEqual([
+      ...warnings,
+      expect.stringContaining("threads/aa990-unparsed.md: "),
+      "threads/aa991-binary.md: file is not valid UTF-8",
+      "thread: incomplete — 2 invalid records",
+    ]);
+    const show = await thread("show", "aa990-unparsed");
+    expect(show.code).toBe(1);
+    expect(show.outLines).toEqual([]);
+    expect(show.errLines.slice(0, 2)).toEqual(warnings);
+  });
+
+  test("a setext underline draws no warning", async () => {
+    const id = await created("Alpha");
+    await append(id, "\nHeading\n=======\n");
+    expect((await thread("list")).errLines).toEqual([]);
+    expect((await thread("show", id)).errLines).toEqual([]);
+  });
+});

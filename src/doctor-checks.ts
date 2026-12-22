@@ -1,5 +1,6 @@
 import path from "node:path";
 import { needsClaudeRedirect } from "./claude-redirect";
+import { conflictedFiles } from "./conflicts";
 import { gitIsolated, type ProjectWorktree } from "./git";
 import { countLabel, displayPath } from "./format";
 import { hasWorkTree } from "./parent-status";
@@ -7,15 +8,16 @@ import { misplacedPlanFiles, unrecognizedRootFiles } from "./layout";
 import { readCurrentState } from "./current-state";
 import { persistenceBlockStatus } from "./memory-files";
 import { PARENT_INSTRUCTION_FILENAMES, agentsBlockStatus, duplicateNoteWarning, updateLabel } from "./project";
+import { failureReason } from "./status-collect";
 import { threadHealth } from "./thread-graph";
 
 type Reporter = (msg: string) => void;
 
-// Seven independent per-project health checks in one pass over presentWorktrees:
+// Independent per-project health checks in one pass over presentWorktrees:
 // gitignore state, the marrow .agents note, the working-memory persistence block,
-// the Claude Code redirect, plan-file placement, unrecognized root files, and
-// current-state.md. None depends on another, so they share a single traversal instead
-// of seven. Extracted out of `doctor.ts` to keep that file under the ~250-line budget
+// the Claude Code redirect, plan-file placement, unrecognized root files,
+// current-state.md, thread records and conflicted files. None depends on another, so they
+// share a single traversal. Extracted out of `doctor.ts` to keep that file under the ~250-line budget
 // (`AGENTS.md` → Build discipline).
 export async function checkProjectWorktrees(
   toolRoot: string,
@@ -32,6 +34,7 @@ export async function checkProjectWorktrees(
   let recognizedRootFiles = 0;
   let wellformedCurrentStates = 0;
   let healthyThreads = 0;
+  let unconflicted = 0;
   for (const wt of presentWorktrees) {
     const projectDir = path.dirname(wt.path);
 
@@ -129,6 +132,17 @@ export async function checkProjectWorktrees(
       wellformedCurrentStates++;
     }
 
+    // FAIL: a conflicted file is corrupt memory. A check that cannot tell fails too.
+    try {
+      const conflicted = await conflictedFiles(wt.path);
+      if (conflicted.length === 0) unconflicted++;
+      else {
+        fail(`${wt.branch}: ${countLabel(conflicted.length, "conflicted file")} in .agents (${conflicted.join(", ")}); \`marrow sync ${wt.branch}\` refuses the project and prints the next step`);
+      }
+    } catch (err) {
+      fail(`${wt.branch}: could not check .agents for conflicted files (${failureReason(err)})`);
+    }
+
     // Threads are optional: a project with no threads/ directory passes. Only record
     // structure, references to renamed threads, and leftover reserved temp files are checked (`cli.md` → `thread`).
     if (!threads) throw threadsError;
@@ -169,5 +183,8 @@ export async function checkProjectWorktrees(
   }
   if (healthyThreads === presentWorktrees.length && presentWorktrees.length > 0) {
     ok(`thread records valid for ${countLabel(presentWorktrees.length, "project worktree")}`);
+  }
+  if (unconflicted === presentWorktrees.length && presentWorktrees.length > 0) {
+    ok(`no conflicted files for ${countLabel(presentWorktrees.length, "project worktree")}`);
   }
 }

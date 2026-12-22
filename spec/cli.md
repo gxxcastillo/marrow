@@ -184,8 +184,15 @@ unmeasurable)`, `freshness unknown (missing or malformed As of stamp)`,
 `large current-state.md (418 lines)`, `large current-state.md (40960 bytes)`,
 `large current-state.md (418 lines, 40960 bytes)`, `heavy memory (5.6M)`,
 `large ignored files (20.1M)`, `size unavailable`,
-`2 invalid thread records`, or `1 thread record naming a renamed thread by its old phrase`
-(see [`thread`](#thread)).
+`2 invalid thread records`, `1 thread record naming a renamed thread by its old phrase`
+(see [`thread`](#thread)), `conflicted (2 files)`, or `conflict check failed (<reason>)`.
+
+`conflicted` means the worktree holds conflicted files, as [`sync`](#sync) → Conflicted files
+defines them, so committed marker lines report on an otherwise clean, synced checkout. If the
+files cannot be checked, the row says `conflict check failed (<reason>)` and keeps its other
+signals. The reason is the first non-empty line of the error, cut to 60 characters. The summary
+counts `<n> with conflicted files` and `<n> with conflict check failed`, and either one omits
+`all clean`.
 
 `LAST COMMIT` prints the branch's current commit date and subject. It is shortened so one
 long subject does not dominate the table, but never below a floor that preserves part of
@@ -312,6 +319,39 @@ than one prints `ambiguous name <target> matches: <path1>, <path2>`, and either 
 remaining targets still proceed. Two targets that resolve to the same worktree sync it
 once, not twice.
 
+**Conflicted files.** A file is conflicted when the index holds unmerged entries for it
+(`git ls-files -u`, any file type), or when it is Markdown (`.md`, `.markdown`, `.mdx`, root
+or nested) with a line starting `<<<<<<< `, then a later line starting `=======`, then a later
+line starting `>>>>>>> `. A lone `=======`, a setext heading underline, does not count. The
+marker scan reads tracked and untracked files on disk, so it finds committed markers too, and
+it reads staged content that differs from the file on disk. It does not read ignored untracked
+files or follow symlinks: `git add -A` commits neither an ignored file nor the content behind a
+link. Markdown that quotes all three markers at line starts is reported, inside a code fence
+included. Indent the quoted lines to avoid that.
+
+`sync` checks each target for conflicted files before any other step on it. A conflicted
+target gets one `ERROR` that names the files and the next step, including how to keep a quoted
+marker example. `sync` does not fast-forward, stage, or commit it, and prints no
+reconciliation steps for it. When the checkout is clean and only behind `origin/<branch>`, the
+fix may already be there, so the `ERROR` also prints `cd <path>` and
+`git merge --ff-only origin/<branch>`, quoted like the reconciliation steps. `sync` does not
+run them. Other targets proceed. The push is unchanged: it still covers that project's branch,
+so commits already on it are sent. Markers that arrive in a fast-forward are reported by the
+next `sync`.
+
+A conflict can appear while `sync` runs, from a `git stash pop` in another process. `sync`
+repeats the check immediately before `git add -A`, and refuses with the same `ERROR`. After
+the add, and before the commit, it checks the index: staged Markdown that differs from `HEAD`
+must hold no markers, and no conflict may have appeared since the second check. A refusal at
+this last step is the one that does not leave the index as it found it: the `ERROR` says the
+changes are left staged. A conflict that the add resolved is made unmerged again
+(`git update-index --unresolve`), so the next `sync` reports it too. A change to the index
+between this check and `git commit` is not covered.
+
+If a check cannot run (for example, a file cannot be read), the `ERROR` names the project,
+says the conflict check failed and nothing was committed, gives the cause, and prints the
+command to re-run once the cause is fixed. It also says when changes are left staged.
+
 `sync` fetches first. A clean worktree behind its upstream fast-forwards. A dirty or
 diverged worktree with remote changes is left untouched, and one error line prints exact
 manual reconciliation steps. The steps are guidance only; marrow never merges, rebases,
@@ -402,9 +442,9 @@ given is a warning. Either way the printed line names the path and
 pushing only touches the branch ref, not the worktree directory.
 
 **Exit codes.** `0`: nothing failed. `1`: an unknown or ambiguous project name was given, an
-explicitly named target's worktree directory was missing, the fetch failed, a target needed
-manual reconciliation, a target's `git add`/`git commit` failed, or the push failed. The
-push runs even when an earlier target caused the `1`.
+explicitly named target's worktree directory was missing, the fetch failed, a target had
+conflicted files or a conflict check that failed, a target needed manual reconciliation, a target's `git add`/`git commit`
+failed, or the push failed. The push runs even when an earlier target caused the `1`.
 
 ## `attach`
 
@@ -816,6 +856,7 @@ project are summarized as one `OK` line rather than one per project. Output ends
 | Every project worktree contains the required `current-state.md` resumption record with a well-formed line beginning `As of YYYY-MM-DD (@<short-sha> + <parent commit subject>)` (`@no-HEAD` is also valid)                                          | WARN per project missing `.agents/current-state.md` or carrying a malformed stamp, with `marrow sync <project>` after correction                                        |
 | No `threads/*.md` record is invalid and no reserved `threads/.tmp-*` file remains (`thread` → Status and doctor). A project with no `threads/` directory passes                                                                 | WARN per project, naming the file count and names, with editing or deleting them by hand as the remediation. Never FAIL — it blocks only `thread` mutations, not marrow    |
 | No two thread records in one project share a five-character prefix (`thread` → Refs)                                                                                                                                            | WARN once per shared prefix per project, naming the full ids, with referring to them by full id as the remediation. Never FAIL — full ids still work                       |
+| No project worktree holds a conflicted file (`sync` → Conflicted files), whether uncommitted or committed                                                                     | FAIL per project, naming the count and file names; `marrow sync <project>` refuses the project and prints the next step. FAIL with the reason if the files cannot be checked |
 | `origin` remote is configured on `<MARROW_HOME>/vault.git`                                                                                                                                                                    | WARN if absent                                                                                                                                                          |
 | `origin` is reachable (`git ls-remote origin`; no `--exit-code`, so a reachable remote with zero refs — e.g. before the first `marrow publish` — is not misreported as unreachable) | FAIL if unreachable                                                                                                                                                     |
 | `origin` refs can be refreshed (`git fetch --prune origin`)                                                                                                                                                                   | FAIL if fetch fails                                                                                                                                                     |
@@ -1096,6 +1137,14 @@ unblocked, and with no unfinished child), `--state <open|active|deferred|closed>
 `user_blocker`), and `--parent <ref>` (direct children). `--state closed` includes closed
 threads without `--all`. `--json` prints an array of the `record` objects plus `blocked`. An empty text result
 prints `No threads.`. There is no stored index or cache; every read parses the files.
+
+**Conflict markers.** `show` and `list` print one line on stderr for each thread record file
+that holds conflict markers (`sync` → Conflicted files, the marker sequence):
+`thread: WARN threads/<id>.md has conflict markers; resolve them by hand`. It names every such
+record file in the project, whatever ref or filter was given, and also a file that does not
+parse. It covers the bytes the command loads, so it follows a symlinked record and does not
+report an index entry that differs from the file. The line changes nothing else: stdout and the
+exit code are the same as for a read without it.
 
 **`set`** changes structured fields and takes at least one field option, else exits `2`.
 

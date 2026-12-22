@@ -30,7 +30,9 @@ export const storeEnv = (p: ThreadProject): StoreEnv => ({ agentsPath: p.agentsP
 export async function open(v: Values, ctx: Context): Promise<Opened | number> {
   const p = await openProject(v, ctx);
   if (typeof p === "number") return p;
-  const { records, problems } = await loadThreads(p.agentsPath);
+  const { records, problems, marked } = await loadThreads(p.agentsPath);
+  // A marked record can still parse, so this is separate from the problems of an incomplete read.
+  for (const file of marked) console.error(`thread: WARN ${file} has conflict markers; resolve them by hand`);
   return { p, records, problems: [...problems, ...graphProblems(records)] };
 }
 
