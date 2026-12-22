@@ -672,6 +672,13 @@ parent-repo changes, and marrow prints that the user must commit them. The
 persistence-block append and required-file creation account for the normal small size
 increase; the count only decreases in an actual loss.
 
+**Conflicted README.** A live `attach` does not write a `.agents/README.md` that holds
+conflict markers or has an unmerged index entry (`refresh` → Conflicted README), and does not
+`git add` it to commit the note version. This applies to every path, adoption included, where
+the file's bytes are kept and committed with the rest and the persistence block is not added.
+`attach` prints a `WARNING` naming the file and the `refresh` command to run after resolving
+it. The exit code is unchanged.
+
 **Exit codes.** `2` (from `marrow` dispatch): missing `<project-path>` argument. `1`: any
 precondition failure, backup failure, project-file write failure, worktree-creation
 failure, commit/push failure, or a post-adoption content-count/size shrink. `0`: adopted
@@ -715,6 +722,16 @@ touches `.agents/current-state.md` (creation or staleness — that stays `sync`'
 `attach`, a `refresh` that updates the note or the persistence block leaves the resulting
 `.agents/README.md` ledger edit uncommitted, for a later `marrow sync` to pick up.
 
+**Conflicted README.** `refresh` does not write a `.agents/README.md` that holds conflict
+markers (`sync` → Conflicted files, the marker sequence) or has an unmerged index entry.
+Replacing the managed section there can delete only some of the marker lines, and `sync`
+would then commit the half-merged file. When the block or the note-version ledger is due, the
+project gets one `ERROR` line that names the file, says to resolve it first, and prints the
+command to re-run, in dry-run and live mode alike. The file stays byte-equal. The note,
+redirect, and settings fixes still run, and so do other targets. A project whose only pending
+fix is the block counts as neither updated nor unchanged. A project with no README write due
+is not reported here; `doctor` and `sync` report its conflict.
+
 The managed README block includes `marrow thread list --ready` when `threads/`
 contains a Markdown file named for a thread record. An empty directory does not
 add the hint. The status check and writer use the same rendered block. The first
@@ -750,7 +767,7 @@ worktree for the note-version ledger and the persistence block — never `curren
 and never a commit. A final `refresh: <n> project(s) updated, <m> unchanged` line closes
 the run, where `<n>` counts projects that needed at least one fix (live or previewed) and
 `<m>` counts only successfully checked projects that needed none — skipped or
-target-resolution-failed projects count toward neither.
+target-resolution-failed projects count toward neither (see also Conflicted README).
 
 **Duplicate notes.** A file that holds a second unfenced managed note (same detection as
 `doctor`: the managed lead and the exact `.agents/README.md` link, outside code fences)
@@ -763,7 +780,8 @@ warning leaves the exit code at `0`.
 
 **Exit codes.** `0`: every resolved target was checked (whether or not anything needed
 fixing). `1`: an unknown or ambiguous project name was given, or an explicitly named
-target's worktree directory was missing.
+target's worktree directory was missing, or a README write was due and the README is
+conflicted.
 
 ## `detach`
 

@@ -5,6 +5,7 @@ import { ensureAgentMemoryDisabled } from "../agent-config";
 import { ensureClaudeRedirect } from "../claude-redirect";
 import { resolveIdentity } from "../identity";
 import { backupAgents } from "../backup";
+import { readmeConflicted } from "../conflicts";
 import { git, hasOrigin, listProjectWorktrees, vaultDir } from "../git";
 import { ensureIgnored, gitignoreState, trackedMessage, type IgnoreState } from "../gitignore";
 import { treeStats } from "../layout";
@@ -77,6 +78,8 @@ async function pushBranch(t: Target, localNote = ""): Promise<"pushed" | "not-pu
 // vault write here — otherwise two machines attaching the same never-attached branch
 // each leave an independent uncommitted edit that collides once one has pushed.
 async function commitLedgerIfChanged(t: Target): Promise<void> {
+  // `git add` would mark the conflict resolved and commit the half-merged file.
+  if (await readmeConflicted(t.agentsPath)) return;
   const status = await git(["status", "--porcelain", "--", "README.md"], t.agentsPath);
   if (status.stdout.trim().length === 0) return;
   await git(["add", "--", "README.md"], t.agentsPath);
@@ -244,6 +247,12 @@ export async function attachCommand(projectArg: string, opts: AttachOptions, mar
       if (!dryRun && (settingsChanged || instructionsChanged || redirectChanged)) {
         console.log("");
         console.log("marrow did not commit these project files.");
+      }
+      if (!dryRun && (await readmeConflicted(t.agentsPath))) {
+        console.error(
+          `marrow attach: WARNING ${path.join(t.agentsPath, "README.md")} has unresolved conflicts, so marrow did not ` +
+            `edit it. Resolve it, then run: marrow refresh ${t.branch}`,
+        );
       }
       if (dryRun) {
         const willCommit = plan.kind === "create" || plan.kind === "adopt" ||

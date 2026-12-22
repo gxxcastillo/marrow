@@ -9,6 +9,7 @@ import {
   withoutManagedNotes,
   type NoteSpan,
 } from "./agents-note";
+import { readmeConflicted } from "./conflicts";
 import { countLabel } from "./format";
 import { renderTemplate, templateVersion } from "./memory-files";
 import { readLedgerEntry, upsertLedgerEntry } from "./version-ledger";
@@ -160,7 +161,9 @@ function reviewNotes(counts: { name: string; count: number }[]): string[] {
 // already tolerates empty content, so a missing file is treated the same way. A later
 // `writeReadme` call merges into whatever this leaves behind — `upsertLedgerEntry`
 // preserves entries for other keys, so the version recorded here survives that merge.
+// A conflicted README is left as it is, like in `writeReadme`.
 async function recordAgentsNoteVersion(toolRoot: string, agentsPath: string): Promise<void> {
+  if (await readmeConflicted(agentsPath)) return;
   const readmePath = path.join(agentsPath, "README.md");
   const readme = existsSync(readmePath) ? await readFile(readmePath, "utf8") : "";
   await writeFile(readmePath, upsertLedgerEntry(readme, "agents-note", await templateVersion(toolRoot, "agents-block.md")));

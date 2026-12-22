@@ -369,6 +369,8 @@ and no rule below applies to its contents. Keep it beside the record that explai
 delete it with that record, and remember that `marrow sync` commits and pushes every file in
 `.agents/` that Git does not ignore — a workspace that has become large or purely
 generated is a candidate for the project's own repo, ignored scratch space, or deletion.
+`sync` refuses a project with unmerged files, or with a Markdown file that has all three
+conflict marker lines at line starts. Indent a quoted example of them.
 For this reason `marrow status` reports memory (tracked plus addable files) over 5 MiB as
 heavy, and reports large ignored files separately.
 

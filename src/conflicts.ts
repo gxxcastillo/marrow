@@ -1,7 +1,7 @@
 // Conflicted files in an `.agents/` worktree: unmerged index entries, or Markdown still
 // holding conflict marker lines. Definition and scope: spec/cli.md -> sync -> Conflicted files.
 
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { gitIsolated } from "./git";
 
@@ -88,6 +88,16 @@ export async function conflictedFiles(agentsPath: string): Promise<string[]> {
   ]);
   const marked = [...new Set(files)].filter((name) => MARKDOWN.test(name) && fileHasMarkers(path.join(agentsPath, name)));
   return [...new Set([...unmerged.map(recordPath), ...marked, ...staged])].sort();
+}
+
+// Whether marrow must leave `README.md` alone: rewriting its managed parts can remove some of
+// its marker lines, and the rest then pass the check above. Follows a symlink, as the writers
+// do. A directory without `.git` is not a worktree yet, so it has no index to ask.
+export async function readmeConflicted(agentsPath: string): Promise<boolean> {
+  const readme = path.join(agentsPath, "README.md");
+  if (existsSync(readme) && hasConflictMarkers(readFileSync(readme))) return true;
+  if (!existsSync(path.join(agentsPath, ".git"))) return false;
+  return (await listing(agentsPath, ["ls-files", "-z", "--unmerged", "--", "README.md"])).length > 0;
 }
 
 // `git add` keeps the stages of each conflict it resolves, as resolve-undo records.

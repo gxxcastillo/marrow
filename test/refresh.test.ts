@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { attachCommand } from "../src/commands/attach";
 import { refreshCommand } from "../src/commands/refresh";
+import { syncCommand } from "../src/commands/sync";
 import { git, vaultDir } from "../src/git";
 import { agentsBlock, agentsBlockStatus } from "../src/project";
 import { deleteWorktreeDir, makeFixture, makeProjectRepo, setTestIdentity, type Fixture } from "./fixtures";
@@ -485,6 +486,116 @@ describe("refresh", () => {
       await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
       const { outLines } = await captureLogs(() => refreshCommand([], {}, fx.marrowHome, fx.toolRoot));
       expect(outLines).toEqual(["refresh: 0 project(s) updated, 1 unchanged"]);
+    });
+  });
+
+  describe("a conflicted README", () => {
+    // The block sits at the end, so the first marker is inside the managed section and the
+    // other two are past the next heading: replacing the section would delete only the first.
+    const CONFLICT = "<<<<<<< Updated upstream\nours\n\n## Notes\n=======\ntheirs\n>>>>>>> Stashed changes\n";
+
+    async function attached(name: string) {
+      const projectDir = await makeProjectRepo(fx, name, "ignored");
+      await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
+      const agents = path.join(projectDir, ".agents");
+      await setTestIdentity(agents);
+      return { projectDir, agents, readme: path.join(agents, "README.md") };
+    }
+
+    async function ok(args: string[], cwd: string): Promise<string> {
+      const res = await git(args, cwd);
+      if (res.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
+      return res.stdout;
+    }
+
+    // A conflicted stash pop, then clean content written without `git add`: unmerged, no markers.
+    async function unmergedReadme(agents: string, readme: string): Promise<string> {
+      const base = await readFile(readme, "utf8");
+      await writeFile(readme, `${base}stashed\n`);
+      await ok(["stash", "push"], agents);
+      await writeFile(readme, `${base}committed\n`);
+      await ok(["commit", "-qam", "other side"], agents);
+      expect((await git(["stash", "pop"], agents)).code).not.toBe(0);
+      const resolved = base.replace("This directory is", "This folder is not") + "\n## Own\n";
+      await writeFile(readme, resolved);
+      return resolved;
+    }
+
+    test("is left byte-equal and reported, other work runs, and sync still refuses", async () => {
+      const alpha = await attached("alpha");
+      const beta = await attached("beta");
+      const conflicted = (await readFile(alpha.readme, "utf8")) + CONFLICT;
+      await writeFile(alpha.readme, conflicted);
+      await staleNote(alpha.projectDir);
+      await staleNote(beta.projectDir);
+      const head = await ok(["rev-parse", "HEAD"], alpha.agents);
+
+      for (const dryRun of [true, false]) {
+        const { code, errLines, outLines } = await captureLogs(() => refreshCommand([], { dryRun }, fx.marrowHome, fx.toolRoot));
+        expect(code).toBe(1);
+        expect(errLines).toHaveLength(1);
+        expect(errLines[0]).toContain(".agents/README.md has unresolved conflicts");
+        expect(errLines[0]).toContain("marrow refresh alpha");
+        expect(outLines.join("\n")).not.toContain("working memory block");
+        expect(outLines).toContain("refresh: 2 project(s) updated, 0 unchanged");
+        expect(await readFile(alpha.readme, "utf8")).toBe(conflicted);
+      }
+      expect(await noteStatus(fx.toolRoot, alpha.projectDir, "alpha")).toBe("current");
+      expect(await noteStatus(fx.toolRoot, beta.projectDir, "beta")).toBe("current");
+
+      const sync = await captureLogs(() => syncCommand(["alpha"], {}, fx.marrowHome));
+      expect(sync.code).toBe(1);
+      expect(sync.errLines.join("\n")).toContain("alpha has unresolved conflicts");
+      expect(await ok(["rev-parse", "HEAD"], alpha.agents)).toBe(head);
+    });
+
+    test("with only the block due counts as neither updated nor unchanged", async () => {
+      const alpha = await attached("alpha");
+      const conflicted = (await readFile(alpha.readme, "utf8")) + CONFLICT;
+      await writeFile(alpha.readme, conflicted);
+
+      const { code, outLines } = await captureLogs(() => refreshCommand([], {}, fx.marrowHome, fx.toolRoot));
+      expect(code).toBe(1);
+      expect(outLines).toContain("refresh: 0 project(s) updated, 0 unchanged");
+      expect(await readFile(alpha.readme, "utf8")).toBe(conflicted);
+    });
+
+    test("with an unmerged index entry and no markers is left alone", async () => {
+      const alpha = await attached("alpha");
+      const content = await unmergedReadme(alpha.agents, alpha.readme);
+
+      const { code, errLines } = await captureLogs(() => refreshCommand([], {}, fx.marrowHome, fx.toolRoot));
+      expect(code).toBe(1);
+      expect(errLines.join("\n")).toContain(".agents/README.md has unresolved conflicts");
+      expect(await readFile(alpha.readme, "utf8")).toBe(content);
+      expect(await ok(["ls-files", "--unmerged"], alpha.agents)).toContain("README.md");
+    });
+
+    test("is neither edited nor committed by attach on an attached project", async () => {
+      const alpha = await attached("alpha");
+      const content = await unmergedReadme(alpha.agents, alpha.readme);
+      await staleNote(alpha.projectDir);
+      const head = await ok(["rev-parse", "HEAD"], alpha.agents);
+
+      const { code, errLines } = await captureLogs(() => attachCommand(alpha.projectDir, {}, fx.marrowHome, fx.toolRoot));
+      expect(code).toBe(0);
+      expect(errLines.join("\n")).toContain("README.md has unresolved conflicts");
+      expect(await readFile(alpha.readme, "utf8")).toBe(content);
+      expect(await ok(["rev-parse", "HEAD"], alpha.agents)).toBe(head);
+      expect(await ok(["ls-files", "--unmerged"], alpha.agents)).toContain("README.md");
+    });
+
+    test("is adopted byte-equal by attach", async () => {
+      const projectDir = await makeProjectRepo(fx, "gamma", "ignored");
+      const readme = path.join(projectDir, ".agents", "README.md");
+      const content = `# gamma\n\n## Marrow\n\nThis directory is a git worktree of the private marrow vault (branch: \`gamma\`).\n${CONFLICT}`;
+      await mkdir(path.dirname(readme), { recursive: true });
+      await writeFile(readme, content);
+
+      const { code, errLines } = await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
+      expect(code).toBe(0);
+      expect(errLines.join("\n")).toContain("README.md has unresolved conflicts");
+      expect(await readFile(readme, "utf8")).toBe(content);
     });
   });
 });

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { agentMemoryChangesPending, computeAgentMemoryChanges, ensureAgentMemoryDisabled, type AgentMemoryChanges } from "../agent-config";
 import { ensureClaudeRedirect, needsClaudeRedirect } from "../claude-redirect";
+import { readmeConflicted } from "../conflicts";
 import { listProjectWorktrees, vaultDir } from "../git";
 import { persistenceBlockStatus, writeReadme, type PersistenceBlockStatus } from "../memory-files";
 import { agentsBlockStatus, duplicateNoteWarning, ensureAgentsBlock, updateLabel, type AgentsBlockStatus } from "../project";
@@ -75,6 +76,7 @@ async function ensurePersistenceBlock(
 // agent-memory settings — against whatever the current templates say. Target resolution
 // is shared with `sync` (`../target-resolution`); per-project work reuses `attach.ts`'s
 // already-attached-path call sequence verbatim for the note/redirect/settings concerns.
+// A conflicted README is reported and left as it is; the other concerns still run.
 // Never touches `current-state.md`, and never commits or pushes vault git state — a
 // project whose note or persistence block needed a fix is left with that one ledger
 // edit uncommitted, for a later `marrow sync` to pick up.
@@ -121,12 +123,25 @@ export async function refreshCommand(targets: string[], opts: RefreshOptions, ma
     }
 
     report(`${name}:`);
+    // The persistence block and the note-version ledger are both written to the README.
+    const noteDue = status.blockStatus.kind !== "current";
+    const readmeBlocked = (noteDue || status.blockFileStatus.kind !== "current") && (await readmeConflicted(wt.path));
     await ensureAgentMemoryDisabled(projectDir, dryRun, status.memory);
     await ensureAgentsBlock(toolRoot, projectDir, wt.path, name, dryRun, status.blockStatus);
     await ensureClaudeRedirect(toolRoot, projectDir, dryRun);
-    await ensurePersistenceBlock(toolRoot, wt.path, name, wt.branch, status.blockFileStatus, dryRun);
+    if (readmeBlocked) {
+      hadError = true;
+      report(
+        `  ERROR .agents/README.md has unresolved conflicts, so it was left unchanged. Resolve it (indent the lines of ` +
+          `a quoted marker example), then re-run: marrow refresh ${wt.branch}`,
+        true,
+      );
+    } else {
+      await ensurePersistenceBlock(toolRoot, wt.path, name, wt.branch, status.blockFileStatus, dryRun);
+    }
     for (const line of duplicates) report(line);
-    updated++;
+    // A project whose only pending fix is the blocked block counts as neither.
+    if (!readmeBlocked || noteDue || status.needsRedirect || agentMemoryChangesPending(status.memory)) updated++;
   }
 
   report(`refresh: ${updated} project(s) updated, ${unchanged} unchanged`);

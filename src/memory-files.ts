@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { readmeConflicted } from "./conflicts";
 import { shorten } from "./format";
 import { git, lastCommit } from "./git";
 import { hasThreadFiles } from "./thread-graph";
@@ -117,7 +118,9 @@ export async function firstThreadReadme(toolRoot: string, agentsPath: string, ex
   return replacedReadme(existing, rawBlock, await templateVersion(toolRoot, "persistence-block.md"));
 }
 
+// Leaves a conflicted README as it is. Callers say so.
 export async function writeReadme(toolRoot: string, agentsPath: string, project: string, branch: string): Promise<void> {
+  if (await readmeConflicted(agentsPath)) return;
   const substitutions = { project, branch };
   const rawBlock = await renderPersistenceBlock(toolRoot, agentsPath, project, branch);
   const readmePath = path.join(agentsPath, "README.md");

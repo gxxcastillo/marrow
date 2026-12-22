@@ -40,7 +40,9 @@ function refusal(target: SyncTarget, files: string[], outcome: string, hint: str
     `In ${shellQuote(target.agentsPath)}, merge each file by hand, remove its conflict marker lines, then \`git add\` it ` +
       "(or `git rm` it). To keep a quoted marker example, indent its lines. Finish a merge in progress with " +
       "`git commit`. A conflicted `git stash pop` keeps the stash: check `git stash list`, and `git stash drop` " +
-      "that entry once its changes are in place.",
+      "that entry once its changes are in place. Untracked files that the pop could not restore are only in the " +
+      "stash, so check first: `git ls-tree -r --name-only 'stash@{0}^3'` lists them (an error means none), and " +
+      "`git show 'stash@{0}^3:<path>'` prints one.",
     ...hint,
     `Then re-run: ${target.rerun}`,
   ].join("\n"));

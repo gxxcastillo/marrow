@@ -125,6 +125,25 @@ describe("sync refuses a conflicted checkout", () => {
     expect(message).toContain("To keep a quoted marker example, indent its lines.");
   });
 
+  test("naming where untracked files that the pop did not restore are", async () => {
+    await write("note.md", "base\n");
+    await commitAll("base");
+    await write("note.md", "stashed\n");
+    await write("untracked.md", "only in the stash\n");
+    await ok(["stash", "push", "--include-untracked"], alpha);
+    await write("note.md", "committed\n");
+    await commitAll("other side");
+    await write("untracked.md", "written since\n");
+    await popConflicting();
+
+    const message = await expectRefusal(["note.md"]);
+    expect(message).toContain("git ls-tree -r --name-only 'stash@{0}^3'");
+    expect(message).toContain("git show 'stash@{0}^3:<path>'");
+    expect(await ok(["ls-tree", "-r", "--name-only", "stash@{0}^3"], alpha)).toBe("untracked.md");
+    expect(await ok(["show", "stash@{0}^3:untracked.md"], alpha)).toBe("only in the stash");
+    expect(await Bun.file(path.join(alpha, "untracked.md")).text()).toBe("written since\n");
+  });
+
   test("with an unmerged non-Markdown path that has no marker lines", async () => {
     await conflictedStashPop("data.json", "{}\n", '{"a":1}\n', null);
     expect(await Bun.file(path.join(alpha, "data.json")).text()).not.toContain("<<<<<<<");
