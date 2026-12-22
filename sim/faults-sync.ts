@@ -7,6 +7,43 @@ import { statusLine, verifyDoctor } from "./faults";
 import type { ScenarioCtx, ScenarioResult } from "./scenario-ctx";
 
 const MARKER = /^(<{7}|={7}|>{7})( .*)?$/;
+// A status row without its LAST COMMIT column, which every sync changes. `status` cuts that column
+// short only when the table is wide, so whole rows compare equal by luck.
+export const statusColumns = (line: string): string => line.replace(/\s{2,}\d{4}-.*$/, "");
+
+// With conflict markers in a thread file on B: the thread reads, `doctor` and `status` must each say
+// so, and `sync` must refuse and change neither HEAD nor the index.
+export async function lookAtConflict(ctx: ScenarioCtx, id: string): Promise<Record<string, boolean | string[]>> {
+  const { project } = ctx;
+  const read = (name: string, args: string[], expect?: RegExp) => ctx.run(`${name}, conflict markers in a body`, "B", args, expect);
+  const lines = (r: { stdout: string; stderr: string }, pattern: RegExp): string[] =>
+    `${r.stdout}\n${r.stderr}`.split("\n").filter((l) => pattern.test(l)).map((l) => ctx.env.norm?.(l) ?? l);
+  const warn = new RegExp(`^thread: WARN threads/${id}\\.md has conflict markers`);
+  // The counted form that names the file: `could not check .agents for conflicted files` is not it.
+  const counted = new RegExp(`^FAIL\\s+${project}: \\d+ conflicted files? in \\.agents \\(.*threads/${id}\\.md`);
+  const row = new RegExp(`\\s{2,}${project}\\s{2,}.*conflicted \\(\\d+ files?\\)`);
+  const notices = {
+    "thread list": lines(await read("thread list", ["thread", "list", "--all", "--project", project]), warn),
+    "thread show": lines(await read("thread show", ["thread", "show", id, "--project", project]), warn),
+    doctor: lines(await read("doctor", ["doctor"], /conflicted file/), counted),
+    status: lines(await read("status", ["status"]), row),
+  };
+  const cwd = ctx.fx.memory(project, "B");
+  const state = async (when: string) => ({
+    head: (await ctx.git(`HEAD ${when} the sync`, "B", cwd, ["rev-parse", "HEAD"])).stdout,
+    index: (await ctx.git(`index ${when} the sync`, "B", cwd, ["ls-files", "--stage"])).stdout,
+  });
+  const before = await state("before");
+  const sync = await ctx.sync("sync, conflict markers in a body", "B", /has unresolved conflicts/);
+  const after = await state("after");
+  return {
+    refusedWithMarkers: sync.code !== 0 && /has unresolved conflicts/.test(sync.stdout + sync.stderr),
+    headUnchanged: before.head !== "" && before.head === after.head,
+    indexUnchanged: before.index !== "" && before.index === after.index,
+    conflictNotices: Object.entries(notices).flatMap(([command, found]) => found.map((l) => `${command}: ${l}`)),
+    commandsWithoutNotice: Object.entries(notices).filter(([, found]) => found.length === 0).map(([command]) => command),
+  };
+}
 
 export async function runStaleStamp(ctx: ScenarioCtx): Promise<ScenarioResult> {
   const { project } = ctx;
@@ -23,10 +60,20 @@ export async function runStaleStamp(ctx: ScenarioCtx): Promise<ScenarioResult> {
   const head = (await ctx.git("parent HEAD before the commits", m, parent, ["rev-parse", "HEAD"])).stdout.trim();
   let committed = /^[0-9a-f]{40}$/.test(head);
   for (let i = 1; i <= 3; i++) if ((await ctx.git(`parent commit ${i} past the stamp`, m, parent, ["commit", "--allow-empty", "-m", `parent work ${i}`])).code !== 0) committed = false;
+  // `sync` warns about the stamp only when it commits something that is not current-state.md.
+  const made = ctx.model.visible(project, m).find((t) => t.id === probe.id);
+  if (made) {
+    const file = path.join(ctx.fx.memory(project, m), "threads", `${made.id}.md`);
+    await ctx.fx.write(file, `${await ctx.fx.read(file)}\nNoted while the stamp is stale.\n`);
+    ctx.model.touch(made, m, ctx.day);
+  }
   const sync = await ctx.sync("sync, stale stamp", m);
-  const status = (await ctx.run("status, stale stamp", m, ["status"])).step;
+  const status = await ctx.run("status, stale stamp", m, ["status"]);
   await ctx.run("doctor, stale stamp", m, ["doctor"]);
-  const warned = (sync.stdout + status.stdout).split("\n").filter((l) => /stamp|commits past/.test(l) && l.includes(project)).map(ctx.env.norm ?? ((t) => t));
+  const pastSync = new RegExp(`^${project}: WARN current-state\\.md not in this sync; parent HEAD is 3 commits past its stamp`);
+  const bySync = `${sync.stdout}\n${sync.stderr}`.split("\n").filter((l) => pastSync.test(l));
+  const byStatus = status.stdout.split("\n").filter((l) => l.includes(` ${project} `) && l.includes("stale (parent 3 commits past stamp)"));
+  const warned = [...bySync, ...byStatus].map(ctx.env.norm ?? ((t) => t));
   ctx.to("recovery");
   // B's parent repo never gets the three commits, so B's later stamps would read as stale on A.
   // Reset to the recorded commit, and only when all three commits were made.
@@ -40,10 +87,11 @@ export async function runStaleStamp(ctx: ScenarioCtx): Promise<ScenarioResult> {
   const doctorOk = await verifyDoctor(ctx, m, base.doctor);
   const lineBefore = statusLine(base.status, project);
   const lineAfter = statusLine(after, project);
-  ctx.result.healthy = doctorOk && synced.ok && lineAfter === lineBefore && dropped;
+  const missing = [...(bySync.length ? [] : ["sync"]), ...(byStatus.length ? [] : ["status"])];
+  ctx.result.healthy = doctorOk && synced.ok && statusColumns(lineAfter) === statusColumns(lineBefore) && dropped && missing.length === 0;
   const reason = committed ? (dropped ? "" : "; reset to the recorded commit failed") : "; the parent HEAD could not be read or a parent commit failed, so nothing was reset";
-  Object.assign(ctx.result.checks, { parentCommitsMade: committed, parentReset: dropped, warnings: warned, statusLineBefore: lineBefore, statusLineDuring: statusLine(status, project), statusLineAfter: lineAfter });
-  ctx.result.summary = `stale stamp in ${project} on A (3 parent commits past it): ${warned.length} warning line(s) in sync and status; status line back to baseline: ${lineAfter === lineBefore}; healthy: ${ctx.result.healthy}${reason}`;
+  Object.assign(ctx.result.checks, { parentCommitsMade: committed, parentReset: dropped, warnings: warned, missingWarnings: missing, statusLineBefore: lineBefore, statusLineDuring: statusLine(status.step, project), statusLineAfter: lineAfter });
+  ctx.result.summary = `stale stamp in ${project} on A (3 parent commits past it): stale warning missing from: ${missing.join(", ") || "neither sync nor status"}; status line back to baseline: ${statusColumns(lineAfter) === statusColumns(lineBefore)}; healthy: ${ctx.result.healthy}${reason}`;
   return ctx.result;
 }
 
@@ -69,15 +117,12 @@ export async function runDivergent(ctx: ScenarioCtx): Promise<ScenarioResult> {
   await ctx.sync("A sync with its edit", "A");
   await fx.write(file("B"), `${await fx.read(file("B"))}\nB edited this body on machine B.\n`);
   ctx.model.touch(target, "B", ctx.day);
-  const refused = await ctx.sync("B sync, behind with a local edit", "B");
+  const refused = await ctx.sync("B sync, behind with a local edit", "B", /reconcile manually:/);
   const printed = printedSteps(refused.stdout + refused.stderr);
   const followed = printed ? await follow(ctx.io("B"), printed.steps, true) : undefined;
   const popCode = followed?.steps.find((x) => x.args[0] === "stash" && x.args[1] === "pop")?.code ?? null;
   const conflicted = (await fx.read(file("B"))).split("\n").some((l) => MARKER.test(l));
-  await ctx.run("thread list, conflict markers in a body", "B", ["thread", "list", "--all", "--project", project]);
-  await ctx.run("thread show, conflict markers in a body", "B", ["thread", "show", target.id, "--project", project]);
-  await ctx.run("doctor, conflict markers in a body", "B", ["doctor"]);
-  await ctx.run("status, conflict markers in a body", "B", ["status"]);
+  const seen = await lookAtConflict(ctx, target.id);
 
   ctx.to("recovery");
   // Keep both sides of the conflicted files, finish the printed steps, drop only the stash this run made.
@@ -92,8 +137,9 @@ export async function runDivergent(ctx: ScenarioCtx): Promise<ScenarioResult> {
   const converged = aBody === bBody && !bBody.split("\n").some((l) => MARKER.test(l));
   const doctorOk = await verifyDoctor(ctx, "B", base.doctor);
   const clean = !!rec && !rec.blocked && rec.failures.length === 0 && rec.lost.length === 0;
-  ctx.result.healthy = doctorOk && converged && bothKept && bSync.ok && aSync.ok && clean;
-  Object.assign(ctx.result.checks, { thread: ctx.env.norm?.(target.id) ?? target.id, syncRefused: refused.code !== 0, stashPopExit: popCode, markersAfterPop: conflicted, conflictedFiles: rec?.conflicts.map((c) => c.file) ?? [], contentLost: rec?.lost.length ?? -1, reconcileFailures: rec?.failures.length ?? -1, bothEditsKept: bothKept, machinesConverged: converged });
+  const refusedSafely = seen.refusedWithMarkers === true && seen.headUnchanged === true && seen.indexUnchanged === true && (seen.commandsWithoutNotice as string[]).length === 0;
+  ctx.result.healthy = doctorOk && converged && bothKept && bSync.ok && aSync.ok && clean && refusedSafely;
+  Object.assign(ctx.result.checks, { thread: ctx.env.norm?.(target.id) ?? target.id, syncRefused: refused.code !== 0, stashPopExit: popCode, markersAfterPop: conflicted, conflictedFiles: rec?.conflicts.map((c) => c.file) ?? [], contentLost: rec?.lost.length ?? -1, reconcileFailures: rec?.failures.length ?? -1, bothEditsKept: bothKept, machinesConverged: converged, ...seen });
   ctx.result.summary = `divergent body edits on ${project}: B sync exit ${refused.code}, stash pop exit ${popCode}, markers ${conflicted}; both kept and converged: ${bothKept && converged}; healthy: ${ctx.result.healthy}`;
   return ctx.result;
 }

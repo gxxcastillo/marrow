@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { dayOf, p95, median } from "./analysis";
 import { classifyBreak } from "./findings";
-import { diffIds, judgeDoctor, listedIds, parseStatus, statusIssues } from "./judge";
+import { diffIds, judgeDoctor, listedIds, parseStatus, prefixWarns, statusIssues } from "./judge";
 import { Model } from "./model";
 import { readySet } from "./ready";
 import { ranges } from "./report-md";
@@ -35,20 +35,28 @@ describe("ready set", () => {
 });
 
 describe("doctor judgment", () => {
+  const shared = (project: string, ids: string) => `WARN  ${project}: threads ${ids} share the prefix abcde; refer to them by full id`;
   test("only the two environment warnings pass", () => {
-    expect(judgeDoctor(ok(`${ENV}doctor: OK (2 warnings)\n`), [])).toEqual({ unexpected: [], knownBug: [] });
+    expect(judgeDoctor(ok(`${ENV}doctor: OK (2 warnings)\n`), [])).toEqual([]);
   });
-  test("any other warning is unexpected", () => {
-    const v = judgeDoctor(ok(`WARN  p: stale marrow working-memory block; run \`marrow refresh x\`\n${ENV}doctor: OK (3 warnings)\n`), []);
-    expect(v.unexpected).toHaveLength(1);
+  test("one warning per prefix that two or more ids share, ids sorted", () => {
+    expect(prefixWarns("p", ["abcde2", "zzzzz1", "abcde1"])).toEqual([shared("p", "abcde1, abcde2")]);
+    expect(prefixWarns("p", ["abcde1", "abcdf1"])).toEqual([]);
   });
-  test("the bare container's ignore failure is the known bug, other failures are not", () => {
+  test("a printed expected warning passes, a missing or repeated one is a break", () => {
+    const line = shared("p", "abcde1, abcde2");
+    expect(judgeDoctor(ok(`${line}\n${ENV}doctor: OK (3 warnings)\n`), [line])).toEqual([]);
+    expect(judgeDoctor(ok(`${ENV}doctor: OK (2 warnings)\n`), [line])).toEqual([`missing expected line: ${line}`]);
+    expect(judgeDoctor(ok(`${line}\n${line}\n${ENV}doctor: OK (4 warnings)\n`), [line])).toEqual([line]);
+  });
+  test("any other warning or failure is a break, the bare container's and the stale block included", () => {
+    const stale = "WARN  p: stale marrow working-memory block; run `marrow refresh x`";
     const bare = "FAIL  alpha: parent repo (<root>/dev/alpha) does not ignore .agents";
-    expect(judgeDoctor(ok(`${bare}\n${ENV}doctor: FAIL (1 failure, 2 warnings)\n`, 1), ["alpha"])).toEqual({ unexpected: [], knownBug: [bare] });
-    expect(judgeDoctor(ok(`${bare}\n${ENV}doctor: FAIL (1 failure, 2 warnings)\n`, 1), []).unexpected).toEqual([bare]);
+    expect(judgeDoctor(ok(`${stale}\n${ENV}doctor: OK (3 warnings)\n`), [])).toEqual([stale]);
+    expect(judgeDoctor(ok(`${bare}\n${ENV}doctor: FAIL (1 failure, 2 warnings)\n`, 1), [])).toEqual([bare]);
   });
-  test("a missing summary and stderr are unexpected", () => {
-    expect(judgeDoctor(ok(ENV, 0, "boom"), []).unexpected).toHaveLength(2);
+  test("a missing summary and stderr are breaks", () => {
+    expect(judgeDoctor(ok(ENV, 0, "boom"), [])).toHaveLength(2);
   });
 });
 
@@ -111,8 +119,10 @@ describe("report numbers", () => {
     expect(dayOf(o, "2026-01-05T09:00:00Z")).toBe(2);
   });
   test("day ranges", () => expect(ranges([5, 0, 1, 2, 7, 8, 1])).toBe("0-2, 5, 7-8"));
-  test("breaks with a known cause", () => {
-    expect(classifyBreak({ invariant: "doctor", day: 0, detail: "x", known: "k" })).toBe("bare-doctor");
+  test("breaks are matched to the finding they show", () => {
+    expect(classifyBreak({ invariant: "sync-conflict", day: 0, detail: "x", known: "k" })).toBe("manual-conflict");
+    expect(classifyBreak({ invariant: "doctor", day: 0, detail: "FAIL  p: parent repo (/x) does not ignore .agents" })).toBe("bare-doctor");
+    expect(classifyBreak({ invariant: "doctor", day: 0, detail: "missing expected line: WARN  p: threads a, b share the prefix abcde; refer to them by full id" })).toBe("prefix-collision");
     expect(classifyBreak({ invariant: "doctor", day: 0, detail: "WARN  p: stale marrow working-memory block; run" })).toBe("stale-block");
     expect(classifyBreak({ invariant: "ready", day: 0, detail: "x" })).toBeUndefined();
   });

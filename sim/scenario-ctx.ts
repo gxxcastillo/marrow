@@ -1,6 +1,5 @@
 // What a scenario needs: marrow calls on either machine, the guarded fixture, the model and the
 // recording of every step with its exit code and output.
-import { syncDone } from "./classify";
 import type { Executor, Env, RunResult } from "./activity";
 import type { MachineName } from "./cli";
 import type { Fixture } from "./fixture";
@@ -61,28 +60,44 @@ export class ScenarioCtx {
     return step;
   }
 
+  // Every command a scenario runs must exit 0, unless the step names the refusal it expects in
+  // `expect`, matched against stdout and stderr. Anything else is an unexpected exit.
+  private judge(label: string, machine: MachineName, args: string[], r: RunResult, expect?: RegExp): void {
+    if (r.code === 0 || expect?.test(`${r.stdout}\n${r.stderr}`)) return;
+    const said = (r.stderr || r.stdout).trim().split("\n")[0] ?? "";
+    this.ex[machine].unexpected.push({ seq: r.seq, day: this.day, machine, args, code: r.code, detail: `${label}: ${said}` });
+  }
+
   // A marrow command. The result is the raw output (real ids and paths); the log gets the normalized one.
-  async run(label: string, machine: MachineName, args: string[]): Promise<RunResult & { step: Step }> {
+  async run(label: string, machine: MachineName, args: string[], expect?: RegExp): Promise<RunResult & { step: Step }> {
     const r = await this.env.run(args, this.now(), this.phase(), machine);
+    this.judge(label, machine, args, r, expect);
     return { ...r, step: this.record(label, machine, `marrow ${args.join(" ")}`, r) };
   }
 
-  async git(label: string, machine: MachineName, cwd: string, args: string[]): Promise<RunResult & { step: Step }> {
+  async git(label: string, machine: MachineName, cwd: string, args: string[], expect?: RegExp): Promise<RunResult & { step: Step }> {
+    const r = await this.gitStep(label, machine, cwd, args);
+    this.judge(label, machine, ["git", ...args], r, expect);
+    return r;
+  }
+  // Recorded, not judged: the reconcile steps report their own failures (see `keep`).
+  private async gitStep(label: string, machine: MachineName, cwd: string, args: string[]): Promise<RunResult & { step: Step }> {
     const r = await this.fx.git(machine, cwd, args, this.now());
     return { ...r, step: this.record(label, machine, `git ${args.join(" ")}`, r) };
   }
 
   // `sync <project>` through the executor, so the fleet and the model learn what it did.
-  // `ok` is true when the sync did its job for the project (exit 0, or only other branches were not pushed).
-  async sync(label: string, machine: MachineName, project = this.project): Promise<RunResult & { step: Step; ok: boolean }> {
-    const r = await this.ex[machine].syncProject(project, this.day, this.now(), this.phase(), { fresh: false, classify: false, reconcile: false });
-    return { ...r, ok: syncDone(project, r, this.ex[machine].branchOf(project)), step: this.record(label, machine, `marrow sync ${project}`, r) };
+  // `ok` is true when the sync exited 0.
+  async sync(label: string, machine: MachineName, expect?: RegExp): Promise<RunResult & { step: Step; ok: boolean }> {
+    const r = await this.ex[machine].syncProject(this.project, this.day, this.now(), this.phase(), { fresh: false, classify: false, reconcile: false });
+    this.judge(label, machine, ["sync", this.project], r, expect);
+    return { ...r, ok: r.code === 0, step: this.record(label, machine, `marrow sync ${this.project}`, r) };
   }
 
   // Git in the project's memory checkout on `machine`, every command recorded as a step.
   io(machine: MachineName): Io {
     const cwd = this.fx.memory(this.project, machine);
-    return { fx: this.fx, cwd, git: (args, label) => this.git(label, machine, cwd, args) };
+    return { fx: this.fx, cwd, git: (args, label) => this.gitStep(label, machine, cwd, args) };
   }
 
   // Follows the git steps a refused sync printed. The result joins the executor's list, so the
@@ -100,20 +115,20 @@ export class ScenarioCtx {
   verify = (machine: MachineName, rec: Reconcile): Promise<void> => verify(this.io(machine), rec);
 
   // Brings both machines current on the project (A, B, A), so the scenario starts from one shared state.
-  async freshBoth(project = this.project): Promise<void> {
-    for (const m of ["A", "B", "A"] as MachineName[]) await this.ex[m].syncProject(project, this.day, this.now(), this.phase(), { fresh: false, classify: false });
+  async freshBoth(): Promise<void> {
+    for (const m of ["A", "B", "A"] as MachineName[]) await this.ex[m].syncProject(this.project, this.day, this.now(), this.phase(), { fresh: false });
   }
 
   // `thread create` that registers the thread in the model, tagged as a scenario thread.
-  async create(machine: MachineName, title: string, label = "thread create"): Promise<{ id?: string; step: Step }> {
-    const r = await this.run(label, machine, ["thread", "create", title, "--project", this.project]);
+  async create(machine: MachineName, title: string, label = "thread create", expect?: RegExp): Promise<{ id?: string; step: Step }> {
+    const r = await this.run(label, machine, ["thread", "create", title, "--project", this.project], expect);
     const id = /created \S*?#(\S+)/.exec(r.stdout)?.[1];
     if (r.code === 0 && id) this.model.add(this.project, { id, title, parent: null, blockers: [], createdDay: this.day }, machine, this.name);
     return { id, step: r.step };
   }
 
-  async close(machine: MachineName, id: string): Promise<Step> {
-    const r = await this.run("thread close", machine, ["thread", "close", id, "--kind", "completed", "--reason", "scenario cleanup", "--project", this.project]);
+  async close(machine: MachineName, id: string, expect?: RegExp): Promise<Step> {
+    const r = await this.run("thread close", machine, ["thread", "close", id, "--kind", "completed", "--reason", "scenario cleanup", "--project", this.project], expect);
     const t = this.model.threads(this.project).find((x) => x.id === id);
     if (r.code === 0 && t) { t.status = "closed"; this.model.touch(t, machine, this.day); }
     return r.step;

@@ -11,6 +11,10 @@ export interface GitOut { code: number; stdout: string; stderr: string }
 export type GitRun = (args: string[], label: string) => Promise<GitOut>;
 export interface Io { git: GitRun; fx: Fixture; cwd: string }
 
+// Words as a shell reads what `sync` prints: bare, single-quoted, or `\'` between quoted parts.
+export const words = (line: string): string[] =>
+  [...line.matchAll(/(?:'[^']*'|\\.|[^\s'\\])+/g)].map((m) => m[0].replace(/'([^']*)'|\\(.)/g, (_, quoted, escaped) => quoted ?? escaped));
+
 // The `git ...` lines under "reconcile manually:" in a refusal, as argument lists, and the branch named.
 export function printedSteps(text: string): { branch: string; steps: string[][] } | undefined {
   const lines = text.split("\n");
@@ -20,7 +24,7 @@ export function printedSteps(text: string): { branch: string; steps: string[][] 
   const steps: string[][] = [];
   for (const l of lines.slice(at + 1)) {
     const m = /^\s+git\s+(.+?)\s*$/.exec(l);
-    if (m) steps.push(m[1].split(/\s+/));
+    if (m) steps.push(words(m[1]));
     else if (!/^\s+cd\s/.test(l)) break;
   }
   return steps.length > 0 ? { branch, steps } : undefined;
@@ -28,7 +32,7 @@ export function printedSteps(text: string): { branch: string; steps: string[][] 
 
 export interface Followed {
   steps: { args: string[]; code: number }[];
-  events: string[]; // what a careful person would note: nothing stashed, a skipped pop
+  events: string[]; // what a careful person would note: a skipped pop
   failures: string[]; // anything that did not go as the printed steps promise
   conflicts: Conflict[];
   stash?: string; // sha of the stash this run created and still holds
@@ -90,7 +94,8 @@ export async function follow(io: Io, steps: string[][], stop = false, f: Followe
       const r = await run(io, f, args, label);
       const after = await top(io, f);
       if (r.code === 0 && after && after !== before) f.stash = after;
-      else if (r.code === 0) f.events.push(`git stash saved nothing (${one(r)}); untracked files are not stashed`);
+      // `sync` prints a stash only for a dirty checkout, with untracked files included.
+      else if (r.code === 0) f.failures.push(`git stash saved nothing (${one(r)})`);
       else { f.failures.push(`git stash exit ${r.code}: ${one(r)}`); break; }
       continue;
     }

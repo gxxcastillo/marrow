@@ -17,7 +17,6 @@ export interface Fixture {
   chmod(file: string, mode: number): Promise<void>;
   remove(file: string): Promise<void>;
   exists(file: string): Promise<boolean>;
-  branch(project: string, machine: MachineName, now: string): Promise<string | undefined>; // the project's vault branch
   git(machine: MachineName, cwd: string, args: string[], now: string): Promise<RunResult>;
   norm(text: string): string;
 }
@@ -55,10 +54,6 @@ export function makeFixture(world: World, normalize: (text: string) => string): 
     chmod: (file, mode) => chmod(inside(file), mode),
     remove: (file) => rm(inside(file), { recursive: true, force: true }),
     exists: (file) => stat(inside(file)).then(() => true, () => false),
-    async branch(name, machine, now) {
-      const r = await this.git(machine, path.join(parent(name, machine), ".agents"), ["rev-parse", "--abbrev-ref", "HEAD"], now);
-      return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : undefined;
-    },
     async git(machine, cwd, args, now) {
       const env = spawnEnv(world, machine, now);
       assertSafe({ root: world.root, env, cwd, args, tool: "git", projectPaths: world.projects.flatMap((p) => Object.values(p.paths)) });

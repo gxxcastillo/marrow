@@ -1,6 +1,6 @@
 // Writes the Markdown report from one or more run logs.
 import { commandRows, growth, isHarness, lifecycle, monthCost, type ProjectCost } from "./analysis";
-import { classifyBreak, findings, META } from "./findings";
+import { classifyBreak, EARLIER, evidence, findings, META, exercised, missingFrom } from "./findings";
 import { INVARIANTS, type Break, type InvariantName } from "./invariants";
 import type { SimLog } from "./run";
 import { START } from "./world";
@@ -34,7 +34,7 @@ function invariantSection(logs: SimLog[]): string {
     const first = mine[0];
     const causes = [...new Set(mine.map((b) => classifyBreak(b)))].map((k) => (k ? META[k].title : "no known cause"));
     const unknown = mine.filter((b) => !classifyBreak(b)).length;
-    return `- ${inv}: FAIL. ${share}, ${mine.length} breaks (${unknown} with no known cause). First: seed ${first.seed} day ${first.day}. Cause: ${causes.join("; ")}.`;
+    return `- ${inv}: ${mine.every((b) => b.known) ? "KNOWN" : "FAIL"}. ${share}, ${mine.length} breaks (${unknown} with no known cause). First: seed ${first.seed} day ${first.day}. Cause: ${causes.join("; ")}.`;
   });
   const groups = new Map<string, { b: Tagged; days: number[] }>();
   for (const b of all) {
@@ -97,6 +97,23 @@ function timingSection(l: SimLog): string {
     `Thread lifecycle: ${life.threads} threads, ${f1(life.callsPerThread)} CLI calls and ${f1(life.handEditsPerThread)} hand edits per thread (${Object.entries(life.handEditsByKind).map(([k, n]) => `${k} ${n}`).join(", ")}). Calls by command: ${Object.entries(life.byCommand).sort().map(([k, n]) => `${k} ${n}`).join(", ")}.`, ""].join("\n");
 }
 
+function fixedSection(logs: SimLog[]): string {
+  const fs = findings(logs);
+  const times = (key: string): number => fs.find((f) => f.key === key)?.hits.reduce((n, h) => n + h.count, 0) ?? 0;
+  const seen = logs.flatMap(evidence);
+  const failing = logs.flatMap((l) => (l.activity?.scenarios ?? []).flatMap((s) => {
+    const missing = missingFrom(s);
+    return missing?.length ? [`Seed ${l.seed}, day ${s.day}, ${s.scenario}: still failing; missing ${missing.join(", ")}.`, ""] : [];
+  }));
+  const count = (key: string) => times(key) || (logs.some((l) => exercised(l, key)) ? 0 : "not exercised");
+  return ["## Earlier problems", "",
+    table(["problem", "times seen"], EARLIER.map((key) => [META[key].title, count(key)])), "",
+    ...failing,
+    "### What marrow printed where a problem used to be", "",
+    ...(seen.length ? seen.flatMap((e) => [`Seed ${e.seed}, day ${e.day}, ${e.shows}:`, "", fence(e.text), ""])
+      : [failing.length ? "Nothing: no scenario passed every condition." : "Nothing: no run reached a divergent edit or a shared prefix.", ""])].join("\n");
+}
+
 function findingsSection(logs: SimLog[]): string {
   const fs = findings(logs);
   if (fs.length === 0) return "## Findings\n\nNone.";
@@ -110,12 +127,12 @@ export function renderReport(logs: SimLog[]): string {
   const sorted = [...logs].sort((a, b) => a.seed - b.seed);
   const run = sorted.map((l) => {
     const a = l.activity;
-    return [l.seed, l.days, l.ops.length, f1(l.wallMs / 1000), a?.expectedFailures.length ?? "-", a?.unexpected.length ?? "-", a?.twoMachine.losses.length ?? "-", (a?.twoMachine.viewMismatches.length ?? 0) + (a?.twoMachine.viewFailures.length ?? 0), (a?.daily ?? []).reduce((n, d) => n + d.ms, 0) / 1000 | 0];
+    return [l.seed, l.days, l.ops.length, f1(l.wallMs / 1000), a?.unexpected.length ?? "-", a?.twoMachine.losses.length ?? "-", (a?.twoMachine.viewMismatches.length ?? 0) + (a?.twoMachine.viewFailures.length ?? 0), (a?.daily ?? []).reduce((n, d) => n + d.ms, 0) / 1000 | 0];
   });
   return [
     `# Simulation report: seed${sorted.length > 1 ? "s" : ""} ${sorted.map((l) => l.seed).join(", ")}`, "",
     `Simulated days start on ${START.slice(0, 10)}. Breaks and findings give calendar day indexes (day 0 is the first day).`, "",
-    table(["seed", "days", "ops", "wall s", "expected non-zero exits", "unexpected exits", "threads lost", "view problems", "daily checks s"], run), "",
+    table(["seed", "days", "ops", "wall s", "unexpected exits", "threads lost", "view problems", "daily checks s"], run), "",
     invariantSection(sorted), "", scenarioSection(sorted), "", costSection(sorted),
-    "## Command timing and growth", "", ...sorted.map(timingSection), findingsSection(sorted), ""].join("\n");
+    "## Command timing and growth", "", ...sorted.map(timingSection), fixedSection(sorted), findingsSection(sorted), ""].join("\n");
 }

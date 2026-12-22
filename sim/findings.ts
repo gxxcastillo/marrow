@@ -5,7 +5,7 @@ import type { OpRecord } from "./cli";
 import type { Break } from "./invariants";
 import type { SimLog } from "./run";
 import { START } from "./world";
-import type { Step } from "./scenario-ctx";
+import type { ScenarioResult, Step } from "./scenario-ctx";
 
 export interface Hit { seed: number; days: number[]; count: number; samples: string[] } // up to three distinct observed outputs
 export interface Finding { key: string; title: string; command: string; why: string; hits: Hit[] }
@@ -21,38 +21,116 @@ export const META: Record<string, Meta> = {
     why: "`sync` counts untracked files as local changes and refuses. The `git stash` it prints saves nothing for a new thread file, so the printed `git stash pop` has nothing from this run to pop. It would pop an older stash if one exists.",
   },
   "stash-conflict": {
-    title: "A conflicted `git stash pop` leaves markers, and `thread list`, `thread show` and `status` exit 0 over them", command: "marrow sync <project> (printed steps), then thread list / thread show / status",
-    why: "Both machines changed one file. The printed steps end in a conflicted pop that leaves marker lines in the file. The commands that read a thread file with markers report success and no notice.",
+    title: "Conflict markers from a conflicted `git stash pop` are not refused or not reported", command: "marrow sync <project> (printed steps), then sync / status / doctor / thread list / thread show",
+    why: "Both machines changed one file and the printed steps left marker lines in it. `sync` must refuse and change nothing, and `status`, `doctor`, `thread list` and `thread show` must each say so. At least one did not.",
   },
   "prefix-collision": {
-    title: "A shared thread id prefix gets no notice", command: "marrow thread show <prefix>, marrow doctor, marrow status",
-    why: "Two threads made on different machines on one day share the five-character prefix. `thread show <prefix>` exits 1 with `ambiguous ref` on both machines. `doctor` and `status` say nothing about the two threads.",
+    title: "A shared thread id prefix is not reported", command: "marrow sync <project>, marrow doctor",
+    why: "Two threads made on different machines on one day share the five-character prefix, so `thread show <prefix>` is ambiguous. `doctor` owes one warning per shared prefix and the sync that pulls the second thread owes a `note:`. One of them is missing.",
+  },
+  "extra-prefix-warning": {
+    title: "`doctor` prints a shared-prefix warning it does not owe", command: "marrow doctor",
+    why: "`doctor` owes exactly one warning per prefix that two or more threads share, naming those threads. It printed a repeat, a prefix no two threads share, or other ids.",
   },
   "refresh-dirty": {
     title: "`refresh` leaves the memory checkout dirty", command: "marrow refresh, then marrow status / marrow sync",
-    why: "After `refresh` the memory checkout reads uncommitted changes, although nothing else was edited since the last sync. `sync` counts them as local changes, so it refuses once the origin has moved.",
+    why: "After `refresh` the memory checkout reads uncommitted changes, although nothing else was edited since the last sync. `sync` counts them as local changes, so it refuses once the origin has moved. It does not fail the run.",
   },
   "stale-block": {
     title: "`doctor` warns about a stale working-memory block on a healthy fleet", command: "marrow doctor",
     why: "The README block variant depends on whether the project has thread record files. After a project's first thread file exists, `doctor` warns `stale marrow working-memory block` until `refresh` runs. Nothing is broken; the warning appears on a fleet that is being used as intended.",
   },
   "bare-doctor": {
-    title: "`doctor` fails the bare container (known bug)", command: "marrow doctor",
-    why: "A bare container has no work tree, so the parent-ignore check cannot pass. `doctor` exits 1 every run while the project works. This is the known bug the sim expects.",
+    title: "`doctor` fails a project's parent-ignore check", command: "marrow doctor",
+    why: "A bare container has no work tree, so there is nothing for it to ignore `.agents` in. `doctor` must not fail it.",
   },
+  "manual-conflict": { title: "A manual conflict, refused by `sync` and settled by keeping both sides", command: "marrow sync <project> (printed steps)", why: "Both machines changed one file. This is handled behavior, listed to name the cause of a break." },
   "other-break": { title: "Invariant breaks with no known cause", command: "see the observed lines", why: "The checks found a state that the invariant forbids and no cause is known." },
   unexpected: { title: "Non-zero exits the sim did not expect", command: "see the observed lines", why: "The command failed in a way no known behavior explains." },
   "view-mismatch": { title: "A machine lists the wrong threads", command: "marrow thread list --all --json", why: "The listing differs from the threads the model says the machine should hold." },
   loss: { title: "Threads or lines are missing after the final syncs", command: "marrow sync, marrow thread list", why: "Data created or edited on one machine did not reach the other." },
-  unhealthy: { title: "A fault scenario did not recover", command: "see the observed lines", why: "After the recovery steps `doctor` was worse than before the fault, or cleanup failed." },
+  unhealthy: { title: "A fault scenario did not pass", command: "see the observed lines", why: "The scenario did not reach its condition, marrow did not report it, or the recovery steps did not restore the state from before." },
 };
 
 // Which finding a daily-check break belongs to, if its cause is known.
 export function classifyBreak(b: Break): string | undefined {
-  if (b.invariant === "doctor" && b.known) return "bare-doctor";
-  if (b.invariant === "doctor" && /stale marrow working-memory block/.test(b.detail)) return "stale-block";
-  if (b.invariant === "sync-conflict") return "stash-conflict";
+  if (b.invariant === "sync-conflict") return "manual-conflict";
+  if (b.invariant !== "doctor") return undefined;
+  if (/does not ignore \.agents$/.test(b.detail)) return "bare-doctor";
+  if (/stale marrow working-memory block/.test(b.detail)) return "stale-block";
+  if (/share the prefix/.test(b.detail)) return b.detail.startsWith("missing expected line: ") ? "prefix-collision" : "extra-prefix-warning";
   return undefined;
+}
+
+// The problems of the earlier run whose counts a report always shows, zero included.
+export const EARLIER = ["foreign-push", "stash-untracked", "stash-conflict", "prefix-collision", "refresh-dirty", "stale-block", "bare-doctor"];
+
+// What marrow left out in a scenario that reached one of those problems; undefined when the scenario
+// did not reach it. An empty list is the only proof of a fix.
+export function missingFrom(s: ScenarioResult): string[] | undefined {
+  const c = s.checks;
+  const list = (k: string): string[] => (c[k] as string[] | undefined) ?? [];
+  if (s.scenario === "divergent" && c.markersAfterPop) {
+    return [...(c.refusedWithMarkers ? [] : ["the `sync` refusal"]), ...(c.headUnchanged ? [] : ["an unchanged HEAD"]),
+      ...(c.indexUnchanged ? [] : ["an unchanged index"]), ...list("commandsWithoutNotice").map((x) => `a notice from ${x}`)];
+  }
+  if (s.scenario === "collision" && c.collided) {
+    const silent = ["A", "B"].filter((m) => !list("prefixWarnings").some((l) => l.startsWith(`${m} `))).map((m) => `the doctor warning on ${m}`);
+    return [...silent, ...(list("syncNotes").length ? [] : ["the sync note"])];
+  }
+  return undefined;
+}
+
+// Whether the run did what could show the problem, so a count of zero means something.
+export function exercised(log: SimLog, key: string): boolean {
+  const act = log.activity;
+  if (!act) return false;
+  const doctorRan = act.daily.some((d) => d.runs.doctor > 0);
+  const ran = (command: string) => log.ops.some((o) => o.args[0] === command && o.code === 0);
+  if (key === "stale-block") return doctorRan && log.ops.some((o) => o.args[0] === "thread" && o.args[1] === "create" && o.code === 0);
+  if (key === "bare-doctor") return doctorRan; // the world always holds a bare container
+  if (key === "refresh-dirty") return act.daily.length > 0 && ran("refresh");
+  if (key === "stash-conflict" || key === "prefix-collision") {
+    const scenario = key === "stash-conflict" ? "divergent" : "collision";
+    return act.scenarios.some((s) => s.scenario === scenario && missingFrom(s) !== undefined);
+  }
+  return exercisedBySyncs(log.ops, key);
+}
+
+// `foreign-push` needs a `sync <p>` while another project's branch there is behind its origin;
+// `stash-untracked` needs a refused sync with a thread file created since the last sync.
+function exercisedBySyncs(ops: OpRecord[], key: string): boolean {
+  const behind = new Set<string>(); // "machine project" the other machine has pushed to since
+  const created = new Set<string>(); // "machine project" with a thread file not yet synced
+  for (const o of ops) {
+    const at = `${o.machine} ${o.args[o.args.indexOf("--project") + 1]}`;
+    if (o.args[0] === "thread" && o.args[1] === "create" && o.code === 0 && o.args.includes("--project")) created.add(at);
+    const p = o.args[1];
+    if (o.args[0] !== "sync" || !p) continue;
+    const here = `${o.machine} ${p}`;
+    if (key === "foreign-push" && [...behind].some((b) => b.startsWith(`${o.machine} `) && b !== here)) return true;
+    if (key === "stash-untracked" && created.has(here) && /reconcile manually:/.test(out(o))) return true;
+    if (o.code !== 0) continue;
+    behind.delete(here);
+    created.delete(here);
+    if (/: committed \(/.test(o.stdout)) behind.add(`${o.machine === "A" ? "B" : "A"} ${p}`);
+  }
+  return false;
+}
+
+// What marrow printed where one of those problems used to be.
+export interface Evidence { shows: string; seed: number; day: number; text: string }
+
+export function evidence(log: SimLog): Evidence[] {
+  return (log.activity?.scenarios ?? []).flatMap((s): Evidence[] => {
+    if (missingFrom(s)?.length !== 0) return [];
+    const at = { seed: log.seed, day: s.day };
+    const c = s.checks;
+    const list = (k: string): string[] => (c[k] as string[] | undefined) ?? [];
+    if (s.scenario === "collision") return [{ shows: "shared prefix: the `doctor` warnings and the `sync` note", ...at, text: [...list("prefixWarnings"), ...list("syncNotes")].join("\n") }];
+    const refusal = step(s.observed, "sync, conflict markers");
+    return [{ shows: "divergent edits: the `sync` refusal over conflict markers and the warnings", ...at, text: [refusal ? quote(refusal) : "", "HEAD unchanged: true; index unchanged: true", ...list("conflictNotices")].join("\n") }];
+  });
 }
 
 const clip = (text: string, lines = 8): string => text.trim().split("\n").slice(0, lines).map((l) => l.slice(0, 200)).join("\n");
@@ -75,32 +153,19 @@ export function detect(log: SimLog): Record<string, Omit<Hit, "seed">> {
     found[key].days = uniq([...found[key].days, day]);
     found[key].count++;
   };
-  const foreign = act.expectedFailures.filter((f) => f.args[0] === "sync");
-  const sample = log.ops.find((o) => o.phase === "activity" && o.args[0] === "sync" && o.code !== 0 && /non-fast-forward/.test(out(o)));
-  for (const f of foreign) add("foreign-push", f.day, sample ? quote(sample) : f.detail);
+  const rejectsOther = (o: OpRecord): boolean => [...out(o).matchAll(/! \[rejected\]\s+(\S+) ->/g)].some((m) => m[1] !== o.args[1]);
+  for (const o of log.ops.filter((x) => x.args[0] === "sync" && x.code !== 0 && rejectsOther(x))) add("foreign-push", dayOf(o, START), quote(o));
   for (const r of act.twoMachine.reconciles) {
     const refusal = log.ops.find((o) => o.args[0] === "sync" && o.args[1] === r.project && o.machine === r.machine && dayOf(o, START) === r.day && /reconcile manually:/.test(out(o)));
-    const nothing = r.events.find((e) => /stash saved nothing/.test(e));
+    const nothing = r.failures.find((e) => /stash saved nothing/.test(e));
     if (nothing) add("stash-untracked", r.day, `${refusal ? quote(refusal) : ""}\n${nothing}`.trim());
-    if (r.conflicts.length > 0) {
-      const pop = r.steps.find((x) => x.args[0] === "stash" && x.args[1] === "pop");
-      add("stash-conflict", r.day, `${r.machine} ${r.project}: \`git ${pop?.args.join(" ") ?? "stash pop"}\` exit ${pop?.code ?? "?"}; conflicted file(s): ${r.conflicts.map((c) => c.file).join(", ")}`);
-    }
   }
   for (const s of act.scenarios) {
-    const steps = [...s.baseline, ...s.observed, ...s.recovery];
-    if (s.scenario === "divergent" && s.checks.markersAfterPop) {
-      const cmds = ["thread list", "thread show", "status"].map((n) => step(s.observed, `${n}, conflict markers`)).filter((x): x is Step => !!x);
-      const dup = act.twoMachine.reconciles.some((r) => r.day === s.day && r.conflicts.length > 0);
-      (dup ? note : (k: string, t: string) => add(k, s.day, t))("stash-conflict", `scenario divergent, day ${s.day}: marker lines stay in ${(s.checks.conflictedFiles as string[]).join(", ")} on B; ${cmds.map((c) => `\`${c.command}\` exit ${c.code}`).join(", ")}`);
-    }
-    if (s.scenario === "collision" && s.checks.collided) {
-      const shows = ["A", "B"].map((m) => step(steps, "thread show <prefix>", m)).filter((x): x is Step => !!x);
-      const quiet = ["doctor", "status"].map((n) => step(s.observed, n, "A")).concat(["doctor", "status"].map((n) => step(s.observed, n, "B"))).filter((x): x is Step => !!x);
-      const noticed = quiet.filter((x) => /ambiguous|prefix|collision|duplicate/i.test(out(x)));
-      if (shows.some((x) => x.code !== 0) && noticed.length === 0) {
-        add("prefix-collision", s.day, `prefix ${s.checks.prefix} after ${s.checks.attempts} create attempts\n${shows.map(quote).join("\n")}\ndoctor and status on both machines: no line about the shared prefix (${quiet.length} outputs read)`);
-      }
+    const c = s.checks;
+    const missing = missingFrom(s);
+    if (missing?.length) {
+      if (s.scenario === "divergent") add("stash-conflict", s.day, `scenario divergent: missing ${missing.join(", ")}`);
+      else add("prefix-collision", s.day, `prefix ${c.prefix} after ${c.attempts} create attempts; missing: ${missing.join(", ")}`);
     }
     if (s.healthy === false) add("unhealthy", s.day, `${s.scenario} (${s.project}): ${s.summary}`);
   }
@@ -110,7 +175,7 @@ export function detect(log: SimLog): Record<string, Omit<Hit, "seed">> {
   }
   for (const d of act.daily) for (const b of d.breaks) {
     const key = classifyBreak(b);
-    if (key === "stash-conflict") continue; // counted with the reconcile that caused it
+    if (key === "manual-conflict") continue; // handled as designed
     add(key ?? "other-break", d.day, `${b.invariant}${b.machine ? ` on ${b.machine}` : ""}${b.project ? ` ${b.project}` : ""}: ${b.detail}`);
   }
   for (const u of act.unexpected) add("unexpected", u.day, `${u.machine} marrow ${u.args.join(" ")} exit ${u.code}: ${u.detail.replace(/\/(?:private\/)?(?:var\/folders|tmp)\/\S*?marrow-test-\w+/g, "<root>")}`);

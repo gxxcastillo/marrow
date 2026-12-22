@@ -3,26 +3,41 @@
 
 // The two warnings every run in the sim world prints: gh is unreachable and bin/marrow is not on PATH.
 export const ENV_WARNINGS = ["WARN  gh not available; skipped origin visibility check", "WARN  bin/marrow is not on PATH"];
-const BARE_FAIL = /^FAIL {2}(\S+): parent repo \(.+\) does not ignore \.agents$/;
 
-export interface DoctorVerdict { unexpected: string[]; knownBug: string[] }
+// The one warning `doctor` owes each id prefix that two or more of `ids` share. Closed threads
+// count: their ids still make the prefix ambiguous.
+export function prefixWarns(project: string, ids: string[]): string[] {
+  const groups = Map.groupBy([...ids].sort(), (id) => id.slice(0, 5));
+  return [...groups].filter(([, shared]) => shared.length > 1)
+    .map(([prefix, shared]) => `WARN  ${project}: threads ${shared.join(", ")} share the prefix ${prefix}; refer to them by full id`);
+}
 
-// Lines that break "doctor reports nothing on a healthy fleet". The bare container's ignore
-// failure is returned apart, as the known bug.
-export function judgeDoctor(r: { code: number; stdout: string; stderr: string }, bare: string[]): DoctorVerdict {
-  const unexpected: string[] = [];
-  const knownBug: string[] = [];
+// A prefix warning of a project in `stale` with each id cut to its prefix: this machine may still
+// know a thread by the name it had before a rename on the other machine.
+const loosen = (line: string, stale: ReadonlySet<string>): string =>
+  line.replace(/^(WARN  (.+?): threads )(.+)( share the prefix .*)$/, (all, head: string, project: string, ids: string, tail: string) =>
+    (stale.has(project) ? `${head}${ids.split(", ").map((id) => id.slice(0, 5)).join(", ")}${tail}` : all));
+
+// Lines that break "doctor reports only what it should on this fleet": any warning or failure but
+// the environment's two (each at most once) and `expected`, and every expected warning it did not
+// print. For a project in `stale`, ids in prefix warnings are compared by prefix and number only.
+export function judgeDoctor(r: { code: number; stdout: string; stderr: string }, expected: string[], stale: ReadonlySet<string> = new Set()): string[] {
+  const issues: string[] = [];
   const lines = r.stdout.split("\n");
+  const owed = [...expected];
+  const environment = [...ENV_WARNINGS];
   for (const l of lines.filter((x) => /^(WARN|FAIL)\b/.test(x))) {
-    const m = BARE_FAIL.exec(l);
-    if (ENV_WARNINGS.includes(l)) continue;
-    if (m && bare.includes(m[1])) knownBug.push(l);
-    else unexpected.push(l);
+    const at = owed.findIndex((o) => loosen(o, stale) === loosen(l, stale));
+    if (at >= 0) { owed.splice(at, 1); continue; } // printed once per prefix
+    const env = environment.indexOf(l);
+    if (env >= 0) environment.splice(env, 1);
+    else issues.push(l);
   }
-  if (r.stderr.trim() !== "") unexpected.push(`stderr: ${r.stderr.trim().split("\n")[0]}`);
-  if (!lines.some((l) => /^doctor: (OK|FAIL)/.test(l))) unexpected.push("no `doctor:` summary line");
-  if (r.code !== 0 && knownBug.length === 0 && !lines.some((l) => l.startsWith("FAIL"))) unexpected.push(`exit ${r.code} without a FAIL line`);
-  return { unexpected, knownBug };
+  issues.push(...owed.map((l) => `missing expected line: ${l}`));
+  if (r.stderr.trim() !== "") issues.push(`stderr: ${r.stderr.trim().split("\n")[0]}`);
+  if (!lines.some((l) => /^doctor: (OK|FAIL)/.test(l))) issues.push("no `doctor:` summary line");
+  if (r.code !== 0 && !lines.some((l) => l.startsWith("FAIL"))) issues.push(`exit ${r.code} without a FAIL line`);
+  return issues;
 }
 
 export interface StatusRow { key: string; status: string }

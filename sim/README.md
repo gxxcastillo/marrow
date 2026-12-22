@@ -28,14 +28,14 @@ dry environment with no spawns and no world. `--no-activity` runs setup and prob
 working day per scenario.
 `--report <dir>` writes `<dir>/report.md` for the run (see Invariants and report).
 `summarize.ts` writes one report from one or more `--out` logs, so seeds 1-3 give one report.
-The process exits 0 only if every setup call exited 0, every preload probe passed and the
-final model check matched. Unexpected non-zero exits during activity are listed, not fatal.
+The process exits 0 only if the run passes the gate (see Final check and exit code).
 
 ## Files
 
 | File | Role |
 | --- | --- |
 | `run.ts` | entry point and log writer |
+| `gate.ts` | what fails a run |
 | `world.ts` | builds the world and runs setup (attach on both machines, one sync each) |
 | `cli.ts` | `cli()` wrapper, types, spawn environment, log normalization |
 | `guard.ts` | `assertSafe`, called by `cli()` before every spawn |
@@ -51,7 +51,6 @@ final model check matched. Unexpected non-zero exits during activity are listed,
 | `env.ts` | real environment (calls `cli()`) and dry environment |
 | `calendar-b.ts` | machine B's sessions and the scenario schedule |
 | `fleet.ts` | which machine is behind the origin, per project |
-| `classify.ts` | known non-zero exits (bare doctor FAIL, push of other branches rejected) |
 | `reconcile.ts` | runs the git steps `sync` printed in its refusal, in order, and records them |
 | `conflict.ts` | keeps both sides of a conflicted file and later checks every line is still there |
 | `view.ts` | judges a `thread list --json` result against the model |
@@ -68,6 +67,8 @@ final model check matched. Unexpected non-zero exits during activity are listed,
 | `findings.ts` | groups breaks and observed behaviors into distinct problems |
 | `report-md.ts`, `summarize.ts` | render `report.md` from one or more logs |
 | `invariants.test.ts` | unit tests for the files above |
+| `gate.test.ts` | what makes the run exit 1 |
+| `scenarios.test.ts` | what makes a scenario unhealthy, with scripted command output |
 | `sim.test.ts` | guard, determinism, clock, profile, calendar, model and dry-run tests |
 
 ## World
@@ -238,11 +239,11 @@ what the model says B should hold (`twoMachine.viewMismatches`). The listing is 
 says has threads is a view failure (`twoMachine.viewFailures`), not a pass.
 
 `sync` does not merge. It fast-forwards a clean checkout that is behind. With local changes and a
-moved origin it refuses and prints manual git steps (stash, `merge --ff-only`, `stash pop`).
+moved origin it refuses and prints manual git steps (`stash push --include-untracked`,
+`merge --ff-only`, `stash pop`).
 The sim runs exactly the `git` lines the refusal printed, in order, through the guarded git of
-the world (`twoMachine.reconciles`). `git stash` saves nothing when the only local changes are
-untracked files, although `sync` counts them as local changes. The sim records that as an event
-and skips the printed `stash pop`. A pop that conflicts is settled by removing the marker lines, so
+the world (`twoMachine.reconciles`). Quoted arguments are read as a shell reads them. A stash that
+saves nothing is a reconcile failure, and the printed `stash pop` is skipped. A pop that conflicts is settled by removing the marker lines, so
 both sides stay; the stash is dropped only when this run created it and the conflicts are
 resolved. A step that fails without a conflict is recorded as a reconcile failure and drops
 nothing. A conflict or merge still open is recorded as blocked, and `sync` is not run over it.
@@ -251,23 +252,15 @@ file; the others are listed as content losses. `refresh` leaves a checkout dirty
 `sync` on the other machine often needs this.
 
 `sync <project>` fetches and pushes every attached branch on the machine but fast-forwards only the
-named one. After the other machine pushed another project, the push of that branch is rejected as
-non-fast-forward, `sync` prints `push: ERROR` and exits 1, although the named project was pushed.
-`classify.ts` treats such a sync as expected only when the output has exactly one `push: ERROR`
-line, no other WARN or ERROR line (a `fetch:` warning included), only non-fast-forward
-rejections, and none of them is the project's own branch. The branch is read from the project's
-checkout (`git rev-parse --abbrev-ref HEAD`). These are listed under `expectedFailures`; anything
-else is unexpected.
+named one. It skips a branch the origin already contains, so another project that moved on the
+other machine does not fail the sync. A push is rejected only when a branch has diverged. The sim
+expects no such exit.
 
 After the 30-day calendar, both machines and A again run `sync` for every project (phase
 `final-sync`). The run then checks that every model thread is listed exactly once on each
 machine (`twoMachine.everyThreadOnBoth`, `losses` with project, id, day, creating machine and seed)
-and repeats the model comparison on B (`twoMachine.checkB`). The final check on A decides the
-exit code.
-
-The run's own exit code does not depend on losses, unexpected exits, view mismatches, view
-failures, reconcile failures, content losses or unhealthy scenarios. The summary prints each with a
-`!!!` line and the log records it, so a report can count them.
+and repeats the model comparison on B (`twoMachine.checkB`). The summary prints losses, unexpected
+exits, view problems, reconcile failures, content losses and unhealthy scenarios with a `!!!` line.
 
 ### Scenarios
 
@@ -280,27 +273,40 @@ counts them). Faults only touch files inside the temp root, through `fixture.ts`
 
 - `collision`: A creates a thread and syncs. B, which has not pulled, creates threads until one has
   A's five-character prefix (day prefix plus two digits) or `MAX_ATTEMPTS` (300) is reached.
-  B's `sync` is refused and reconciled. A failed create is kept in `observed`; every cleanup
+  B's `sync` is refused and reconciled. When the prefix is shared, the sim records the `doctor`
+  WARN on each machine (`checks.prefixWarnings`) and the `note:` lines of `sync`
+  (`checks.syncNotes`, only `note: pulled threads` lines that name that prefix). A failed create is kept in `observed`; every cleanup
   `close` is checked, and a failed close or a collision thread left open makes the scenario not
   healthy. Then `thread show <prefix>`, `thread list`, `doctor` and
   `status` run on both machines, `thread show` by full id on A, and the extra threads are closed.
-  Checks list lost and duplicated ids.
+  Checks list lost and duplicated ids. The scenario is not healthy when no shared prefix was
+  reached, or when one was reached without both `doctor` warnings and the `sync` note.
 - `readonly`: `threads/` is made `555` in one checkout. `thread create`, `thread close`, `thread
   list`, `doctor`, `sync` and `status` run, then `chmod 755`.
 - `duplicate-note`: the managed note in `AGENTS.md` is duplicated on B. `doctor`, `refresh` and
-  `status` run, then the file is restored.
+  `status` run, then the file is restored. `doctor` must WARN that `AGENTS.md` has 2 notes.
 - `corrupt-index`: the memory checkout's git index (inside the vault's `worktrees/` directory) is
   overwritten. `sync`, `status`, `doctor`, `thread list` and `thread create` run, then
   `git read-tree HEAD`.
 - `stale-stamp`: three empty commits in the parent repo past `current-state.md`'s stamp, dropped again with `git reset --soft` to the SHA recorded before the commits (only if all three succeeded; otherwise the scenario is not healthy) before the stamp is rewritten (B's parent repo never gets them).
-  `sync` and `status` run before that.
-- `divergent`: both machines append to the same thread body. A syncs, B's `sync` is refused, the
-  printed steps leave conflict markers, `thread list`, `thread show`, `doctor` and `status` run, then
-  the markers are removed, keeping both edits, and both machines sync until their bodies match.
+  `sync` and `status` run before that. A line is appended to a thread file first, because `sync`
+  warns about the stamp only when it commits something besides `current-state.md`. Both `sync` and
+  `status` must report the stale stamp (`checks.missingWarnings`).
+- `divergent`: both machines append to the same thread body. A syncs, B's `sync` is refused and the
+  printed steps leave conflict markers. `thread list`, `thread show`, `doctor` and `status` run, then
+  `sync` runs over the markers. It must refuse and leave HEAD and the index unchanged, and each of
+  the four commands must report the conflict (`checks.refusedWithMarkers`, `headUnchanged`,
+  `indexUnchanged`, `conflictNotices`, `commandsWithoutNotice`). A report counts only when it names
+  the conflicted thread file, or, for `status`, counts the project's conflicted files. Then the markers are removed,
+  keeping both edits, and both machines sync until their bodies match.
 
 `healthy` is true when `doctor` is no worse than before (same exit, no new WARN or FAIL line), the
-repair commands exited 0, and the machines agree. A baseline `doctor` already exits 1 on the bare
-project and warns about stale managed notes, so "no worse" compares against that.
+repair commands exited 0, the machines agree and the reports named above appeared. The baseline may
+already hold warnings, such as the two environment warnings and shared id prefixes, so "no worse"
+compares against it.
+
+A scenario step that expects a command to fail says what the output must say. Every other non-zero
+exit, and an expected failure with different output, is an unexpected exit.
 
 ### Calibration and scale
 
@@ -320,14 +326,11 @@ The factor and its source (`measured` or `fixed`) are recorded in `activity.scal
 milliseconds live there too and never in `ops`, so the compared op log depends on timing only
 through the factor.
 
-### Expected and unexpected exits
+### Unexpected exits
 
-`doctor` exits 1 on the bare container because the parent-ignore check cannot pass there. It is
-listed under expected failures only for exit 1, with empty stderr, and every FAIL line exactly
-`FAIL  <bare project>: parent repo (<path>) does not ignore .agents`. A `sync <project>` that exits 1
-only because other projects' branches were rejected on push is expected too (see Machine B). Any other non-zero exit is
-listed under `activity.unexpected` and printed in the summary under `!!! UNEXPECTED`; the process
-still exits 0 for them.
+Every non-zero exit during activity or a scenario is listed under `activity.unexpected` and printed
+in the summary under `!!! UNEXPECTED`. No command is expected to fail, except the refusals below and
+the scenario steps that declare one.
 
 ### Expected refusals
 
@@ -338,11 +341,18 @@ leave the vault as it was, which the final check compares with the model. Refusa
 in `activity.expectedRefusals`. One marrow accepts is listed as unexpected and applied to the
 model. The dry environment cannot refuse, so it skips the check.
 
-### Final check
+### Final check and exit code
 
 The model is compared with `thread list --all --json` for each project: counts, open and closed
 split, ids, parent, blockers and status. A project with creates planned must also hold at least
-`minThreadsPerProject` threads. Any mismatch makes the run exit 1.
+`minThreadsPerProject` threads.
+
+`gate.ts` decides the exit code. The run prints `gate: PASS`, or `gate: FAIL` with one line per
+cause, and exits 1 on any of these: a setup call that exited non-zero, a missed preload probe, a
+final model check that did not match on either machine, a lost thread or content line, a view
+problem, an unexpected exit, a reconcile failure or block, a scenario whose `healthy` is not true,
+or a daily invariant break with no known cause. The one known cause is a manual conflict that
+marrow handled as designed: `sync` refused and the printed steps left conflicted files.
 
 ### Hand edits
 
@@ -358,7 +368,7 @@ environment. The cost is about 1 to 3 s per day.
 
 | Invariant | Holds when |
 | --- | --- |
-| `doctor` | `doctor` prints no WARN or FAIL line except the two environment warnings (`gh not available; skipped origin visibility check`, `bin/marrow is not on PATH`) |
+| `doctor` | `doctor` prints the two environment warnings (`gh not available; skipped origin visibility check`, `bin/marrow is not on PATH`) at most once each, exactly one WARN per id prefix that two or more of a project's threads share on that machine (closed threads included), and no other WARN or FAIL line |
 | `ready` | `thread list --ready --json` lists exactly the ready set over the threads that machine has seen (blockers and children outside that set are ignored) |
 | `status` | `status` lists no unavailable project, its summary matches its rows, and a project whose last event was a successful sync with nothing since reads `clean, synced` |
 | `sync-conflict` | the git steps printed by a refused `sync` left no conflicted file |
@@ -375,10 +385,12 @@ checkout untrusted until its next sync. Otherwise the listing is compared, even 
 has not seen every thread. `sync-conflict` counts the refused syncs reconciled that day.
 The `doctor` check is skipped for a machine on a day
 when a fault scenario ran and was not repaired (`healthy` false). Other days are checked.
-The `doctor` check counts the bare container's FAIL as a break and attributes it to the known
-bug (the parent-ignore check cannot pass in a bare container). It counts the stale
-working-memory block WARN too: that block depends on whether thread record files exist, so it is
-stale after a project's first thread file exists until `refresh` runs.
+The sim computes the expected prefix warnings from its own model. A missing one is a break too.
+A conflicted file left by the printed steps is a `sync-conflict` break with a known cause.
+
+A machine that has not received a rename still holds the old ids. In a project with threads the
+other machine changed and this one has not received, prefix warnings are compared by prefix and
+thread count, not exact ids, and the day counts one `doctor` skip for that project.
 
 Two facts are recorded without being a break: a `refresh` that left a checkout dirty
 (`dirty-after-refresh`) and each refused `sync` with the changes seen since the last sync
@@ -395,6 +407,10 @@ window. No sampling is done. Both machines are checked every day.
 - Invariants: one PASS, FAIL or NOT CHECKED line per invariant with compared and skipped counts and share, break count,
   the first seed and day and a one-line cause. Breaks are grouped by cause below it.
 - Collision and fault results.
+- Earlier problems: how often each problem an earlier report found was seen again, and what marrow
+  printed where one of them used to be. A check the run never reached reads `not exercised`. A fix
+  is stated only when every condition of its scenario held; otherwise the report names what is
+  missing.
 - What a month costs per project: the count of CLI calls, wall time and hand edits per
   project, per seed. It counts the activity-phase `thread` commands with `--project`, `sync
   <project>`, and an equal share of the fleet-wide `status`, `doctor` and `refresh` calls, on both
@@ -405,4 +421,4 @@ window. No sampling is done. Both machines are checked every day.
   output and why it is a problem. Observed output is the normalized text from the log.
 
 Unexpected exits, losses, view mismatches, unhealthy scenarios and invariant breaks print `!!!`
-lines and are in the log. None changes the exit code.
+lines and are in the log. The gate above decides which of them fail the run.

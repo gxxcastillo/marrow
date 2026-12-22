@@ -1,7 +1,6 @@
 // Watches what the activity does so the daily checks know when a comparison is fair: which
 // (machine, project) pairs hold changes no sync has carried yet. It wraps Env.run and Env.write
 // and changes nothing about the calls.
-import { syncDone } from "./classify";
 import type { Env, RunResult } from "./activity";
 import type { MachineName } from "./cli";
 
@@ -38,7 +37,6 @@ export class Tracker {
 }
 
 export function observe(env: Env, t: Tracker): Env {
-  const branches = new Map<string, string>();
   return {
     ...env,
     async run(args, now, phase, machine: MachineName = "A"): Promise<RunResult> {
@@ -48,10 +46,8 @@ export function observe(env: Env, t: Tracker): Env {
       else if (args[0] === "thread" && !READ_ONLY_THREAD.has(args[1])) { const p = projectFlag(args); if (p) t.touch(machine, p, "thread"); }
       else if (args[0] === "sync" && args[1]) {
         const p = args[1];
-        const k = `${machine}:${p}`;
-        if (env.fx && !branches.has(k)) { const b = await env.fx.branch(p, machine, now); if (b) branches.set(k, b); }
         if (/reconcile manually:/.test(r.stdout + r.stderr)) t.refusals.push({ now, machine, project: p, causes: t.causesOf(machine, p) });
-        if (syncDone(p, r, branches.get(k))) t.markSynced(machine, p);
+        if (r.code === 0) t.markSynced(machine, p);
       }
       return r;
     },

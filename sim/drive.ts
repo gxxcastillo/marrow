@@ -38,7 +38,6 @@ export interface ActivityLog {
   handEdits: { count: number; byKind: Record<string, number>; list: HandEdit[] };
   expectedRefusals: Refusal[];
   unexpected: Unexpected[];
-  expectedFailures: { day: number; machine: MachineName; args: string[]; code: number; detail: string }[];
   check?: { allMatch: boolean; checks: ProjectCheck[]; listFailures: string[] };
   twoMachine: TwoMachine;
   scenarios: ScenarioResult[];
@@ -104,7 +103,7 @@ export async function runActivity(env0: Env, seed: number, days: number, profile
     roles: assignRoles(env.projects, profile, seed), scale,
     threads: { total: env.projects.reduce((n, p) => n + model.counts(p).total, 0), perProject },
     cliCalls: sum((e) => e.cliCalls), handEdits: { count: both.reduce((n, e) => n + e.handEdits.length, 0), byKind, list: both.flatMap((e) => e.handEdits) },
-    expectedRefusals: both.flatMap((e) => e.refusals), unexpected: both.flatMap((e) => e.unexpected), expectedFailures: both.flatMap((e) => e.expectedFailures),
+    expectedRefusals: both.flatMap((e) => e.refusals), unexpected: both.flatMap((e) => e.unexpected),
     ...(result ? { check: { allMatch: allMatch(result), ...result } } : {}),
     twoMachine: {
       machineBProjects: [...touchedByB].sort(),

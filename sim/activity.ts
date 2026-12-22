@@ -1,7 +1,6 @@
 // Runs calendar operations on machine A against the ground-truth model. CLI calls go through
 // Env.run (the real one is cli()); hand edits go through Env.write and are counted apart.
 import type { CalDay, CalOp } from "./calendar";
-import { expectedFailure, syncDone } from "./classify";
 import type { MachineName } from "./cli";
 import type { Fixture } from "./fixture";
 import type { Fleet } from "./fleet";
@@ -38,7 +37,6 @@ const firstLines = (r: RunResult): string => (r.stderr || r.stdout).trim().split
 export class Executor {
   readonly handEdits: HandEdit[] = [];
   readonly unexpected: Unexpected[] = [];
-  readonly expectedFailures: { day: number; machine: MachineName; args: string[]; code: number; detail: string }[] = [];
   readonly viewMismatches: ViewMismatch[] = [];
   readonly viewFailures: ViewFailure[] = [];
   readonly refusals: Refusal[] = [];
@@ -49,7 +47,6 @@ export class Executor {
   private titleSeq = 0;
   private planSeq = 0;
   private notes = new Map<string, string[]>();
-  private branches = new Map<string, string>(); // project -> its vault branch on this machine
 
   readonly machine: MachineName;
   private fleet?: Fleet;
@@ -70,9 +67,7 @@ export class Executor {
   }
 
   private classify(args: string[], r: RunResult, day: number): void {
-    const detail = expectedFailure(args, r, this.env.bare, this.branches.get(args[1] ?? ""));
-    if (detail !== undefined) this.expectedFailures.push({ day, machine: this.machine, args, code: r.code, detail });
-    else this.unexpected.push({ seq: r.seq, day, machine: this.machine, args, code: r.code, detail: firstLines(r) });
+    this.unexpected.push({ seq: r.seq, day, machine: this.machine, args, code: r.code, detail: firstLines(r) });
   }
 
   private title = (): string => `${this.rng.pick(VERBS)} ${this.rng.pick(NOUNS)} ${++this.titleSeq}`;
@@ -129,10 +124,6 @@ export class Executor {
   async syncProject(p: string, day: number, now: string, phase: string, opts: { fresh: boolean; classify?: boolean; reconcile?: boolean }): Promise<RunResult> {
     const judge = opts.classify ?? true;
     const { fx } = this.env;
-    if (fx && !this.branches.has(p)) {
-      const b = await fx.branch(p, this.machine, now);
-      if (b) this.branches.set(p, b);
-    }
     let r = await this.call(["sync", p], day, now, phase, judge && !fx); // real world: judged after a reconcile
     if (r.code !== 0 && fx) {
       const cwd = fx.memory(p, this.machine);
@@ -145,7 +136,7 @@ export class Executor {
         else { r = await this.call(["sync", p], day, now, phase, judge); await verify(io, rec); }
       } else if (judge) this.classify(["sync", p], r, day);
     }
-    if (!syncDone(p, r, this.branches.get(p))) return r;
+    if (r.code !== 0) return r;
     this.model.markSynced(p, this.machine);
     this.fleet?.pulled(this.machine, p);
     if (/: committed \(/.test(r.stdout)) this.fleet?.pushed(this.machine, p);
@@ -153,7 +144,6 @@ export class Executor {
     return r;
   }
 
-  branchOf = (p: string): string | undefined => this.branches.get(p);
   // The machine's listing of the project, compared with what the model says it should show.
   async viewCheck(p: string, day: number, now: string, phase: string): Promise<void> {
     const expected = this.model.visible(p, this.machine).length;

@@ -8,7 +8,6 @@ import { utcDayPrefix } from "./probe";
 import { assignRoles, countOps, generateCalendar, weekdayOf } from "./calendar";
 import { Executor } from "./activity";
 import { addMachineB, addScenarios, scenarioDays, SCENARIOS } from "./calendar-b";
-import { expectedFailure, rejectedBranches, syncDone } from "./classify";
 import { prefixOf } from "./collision";
 import { Fleet } from "./fleet";
 import { makeFixture } from "./fixture";
@@ -261,21 +260,21 @@ describe("hand edits", () => {
   }, SLOW);
 });
 
-describe("doctor classifier", () => {
-  const fail = (p: string) => `FAIL  ${p}: parent repo (/x/${p}) does not ignore .agents\n`;
-  const run = async (stdout: string, code = 1, stderr = "") => {
-    const env = { ...dryEnv(NAMES, ["echo"]), async run() { return { seq: 0, code, stdout, stderr, ms: 1 }; } };
+describe("activity exits", () => {
+  const run = async (type: "doctor" | "sync", stdout: string, stderr = "") => {
+    const env = { ...dryEnv(NAMES, ["echo"]), async run() { return { seq: 0, code: 1, stdout, stderr, ms: 1 }; } };
     const ex = new Executor(env, new Model(), 1, DEFAULT_PROFILE);
-    await ex.exec({ type: "doctor", offsetSec: 0 }, 0);
+    await ex.exec({ type, project: "alpha", offsetSec: 0 }, 0);
     return ex;
   };
-  test("accepts only the anchored line for a bare project at exit 1", async () => {
-    expect((await run(fail("echo") + "doctor: FAIL (1 failure)\n")).expectedFailures.length).toBe(1);
-    expect((await run(fail("alpha"))).unexpected.length).toBe(1);
-    expect((await run(fail("echo") + "FAIL  vault is broken\n")).unexpected.length).toBe(1);
-    expect((await run(fail("echo"), 2)).unexpected.length).toBe(1);
-    expect((await run(fail("echo"), 1, "boom")).unexpected.length).toBe(1);
-    expect((await run("note: FAIL echo: parent repo (x) does not ignore .agents\n")).unexpected.length).toBe(1);
+  test("a doctor failure on the bare project is unexpected", async () => {
+    const ex = await run("doctor", "FAIL  echo: parent repo (/x/echo) does not ignore .agents\ndoctor: FAIL (1 failure)\n");
+    expect(ex.unexpected.map((u) => u.args)).toEqual([["doctor"]]);
+  });
+  test("a sync that failed to push another project's branch is unexpected", async () => {
+    const push = "push: ERROR To /x/origin.git\n ! [rejected]        bravo -> bravo (non-fast-forward)\n";
+    const ex = await run("sync", "alpha: committed (1 change(s))\n", push);
+    expect(ex.unexpected.map((u) => u.args)).toEqual([["sync", "alpha"]]);
   });
 });
 
@@ -364,47 +363,18 @@ describe("two machines", () => {
   });
 });
 
-describe("failure classification", () => {
-  const push = "push: ERROR To /x/origin.git\n   1..2  alpha -> alpha\n ! [rejected]        bravo -> bravo (non-fast-forward)\nerror: failed to push some refs to '/x/origin.git'\n";
-  const r = (stdout: string, stderr = "", code = 1) => ({ code, stdout, stderr });
-  test("a sync that only failed to push other branches is expected, not a failure of the project", () => {
-    expect(rejectedBranches(push, "alpha")).toEqual(["bravo"]);
-    expect(expectedFailure(["sync", "alpha"], r("alpha: committed (1 change(s))\n", push), [], "alpha")).toMatch(/bravo/);
-    expect(syncDone("alpha", r("alpha: committed (1 change(s))\n", push), "alpha")).toBe(true);
-  });
-  test("a rejected push of the project itself is not expected", () => {
-    expect(rejectedBranches(push, "bravo")).toBeUndefined();
-    expect(syncDone("bravo", r("", push), "bravo")).toBe(false);
-  });
-  test("a fetch warning, another warning or error, or a stray line is not expected", () => {
-    expect(rejectedBranches(`fetch: WARN could not reach origin\n${push}`, "alpha")).toBeUndefined();
-    expect(rejectedBranches(`alpha: WARN something\n${push}`, "alpha")).toBeUndefined();
-    expect(rejectedBranches(`alpha: ERROR git status failed: x\n${push}`, "alpha")).toBeUndefined();
-    expect(rejectedBranches(`${push} ! [remote rejected] bravo -> bravo (hook declined)\n`, "alpha")).toBeUndefined();
-    expect(rejectedBranches("push: ERROR fatal: unable to access\n", "alpha")).toBeUndefined();
-    expect(rejectedBranches("", "alpha")).toBeUndefined();
-    expect(syncDone("alpha", r("alpha: ERROR local changes", "", 1), "alpha")).toBe(false);
-    expect(syncDone("alpha", r("alpha: fast-forwarded\n", "", 0))).toBe(true);
-  });
-  test("a sync failure is not judged without the project's branch", () => {
-    expect(syncDone("alpha", r("", push))).toBe(false);
-  });
-  test("a doctor failure is expected only for the bare project", () => {
-    const fail = "FAIL  alpha: parent repo (/p) does not ignore .agents\n";
-    expect(expectedFailure(["doctor"], r(fail), ["alpha"])).toBeDefined();
-    expect(expectedFailure(["doctor"], r(fail), ["bravo"])).toBeUndefined();
-    expect(expectedFailure(["doctor"], r(`${fail}FAIL  other thing\n`), ["alpha"])).toBeUndefined();
-  });
-});
-
 describe("reconciliation", () => {
-  const moved = "echo: ERROR echo has local changes and origin/echo has moved; reconcile manually:\n  cd /x\n  git stash\n  git merge --ff-only origin/echo\n  git stash pop\nThen re-run: marrow sync echo\n";
+  const moved = "echo: ERROR echo has local changes and origin/echo has moved; reconcile manually:\n  cd /x\n  git stash push --include-untracked\n  git merge --ff-only origin/echo\n  git stash pop\nThen re-run: marrow sync echo\n";
   const diverged = "echo: ERROR echo has diverged from origin/echo \u2014 both sides have commits the other lacks; reconcile manually:\n  cd /x\n  git pull --no-rebase origin echo\nThen re-run: marrow sync echo\n";
   test("the steps are the git lines the refusal printed, in order", () => {
-    expect(printedSteps(moved)).toEqual({ branch: "echo", steps: [["stash"], ["merge", "--ff-only", "origin/echo"], ["stash", "pop"]] });
+    expect(printedSteps(moved)).toEqual({ branch: "echo", steps: [["stash", "push", "--include-untracked"], ["merge", "--ff-only", "origin/echo"], ["stash", "pop"]] });
     expect(printedSteps(diverged)).toEqual({ branch: "echo", steps: [["pull", "--no-rebase", "origin", "echo"]] });
     expect(printedSteps("echo: ERROR echo has diverged from origin/echo")).toBeUndefined();
     expect(printedSteps("push: ERROR To /x\n ! [rejected] a -> a (non-fast-forward)\n")).toBeUndefined();
+  });
+  test("quoted arguments are read back as one word each", () => {
+    const quoted = "echo: ERROR echo has diverged from origin/a b; reconcile manually:\n  cd '/x y'\n  git pull --no-rebase origin 'it'\\''s a'\nThen re-run: marrow sync echo\n";
+    expect(printedSteps(quoted)?.steps).toEqual([["pull", "--no-rebase", "origin", "it's a"]]);
   });
   const marked = "keep\n<<<<<<< Updated upstream\nB line\n=======\nA line\n>>>>>>> Stashed changes\nend\n";
   test("keeping both sides drops only the marker lines", () => {
@@ -429,12 +399,11 @@ describe("reconciliation", () => {
     };
     return { io: { git, fx, cwd: "/c" }, calls, files };
   }
-  test("a stash that saved nothing is recorded and the printed pop is skipped", async () => {
+  test("a stash that saved nothing is a failure and the printed pop is skipped", async () => {
     const f = fake({ "rev-parse -q": () => ({ code: 1 }), stash: () => ({ stdout: "No local changes to save\n" }) });
     const done = await follow(f.io, printedSteps(moved)!.steps);
-    expect(done.events.join("|")).toMatch(/saved nothing/);
+    expect(done.failures.join("|")).toMatch(/saved nothing/);
     expect(done.events.join("|")).toMatch(/skipped the printed git stash pop/);
-    expect(done.failures).toEqual([]);
     expect(f.calls.filter((c) => c.startsWith("stash drop"))).toEqual([]);
   });
   test("a pop that fails without unmerged paths is a failure and drops nothing", async () => {

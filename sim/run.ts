@@ -8,6 +8,7 @@ import { runProbes, spawnCost, type Coverage, type CommandCost } from "./probe";
 import { SCENARIOS, type ScenarioName } from "./calendar-b";
 import { runActivity, runCalendarOnly, type ActivityLog, type ScenarioOptions } from "./drive";
 import { realEnv } from "./env";
+import { exitCode, gateFailures } from "./gate";
 import { assertOutputPath } from "./guard";
 import { DEFAULT_PROFILE, validateProfile, type Profile } from "./profile";
 import { printInvariants, printTwoMachine } from "./report";
@@ -120,7 +121,6 @@ if (import.meta.main) {
     if (log.activity) console.log(`report: ${await writeReport(values.report, [log])}`);
     else console.log("report: skipped, the run has no activity");
   }
-  const uncovered = (log.preloadCoverage ?? []).filter((c) => !c.covered);
   console.log(`log: ${out}`);
   console.log(`ops: ${log.ops.length}, setup exit codes: ${JSON.stringify(log.summary.exitCodes)}, wall ${log.wallMs} ms`);
   for (const c of log.preloadCoverage ?? []) console.log(`preload ${c.covered ? "ok  " : "MISS"} ${c.command}: ${c.observed}`);
@@ -129,7 +129,7 @@ if (import.meta.main) {
     console.log(`threads ${act.threads.total}: ${JSON.stringify(act.threads.perProject)}`);
     console.log(`roles ${JSON.stringify(act.roles)}; scale ${act.scale.factor} (${act.scale.source}; estimate ${act.scale.estimatedMs} ms, budget ${act.scale.budgetMs} ms)`);
     console.log(`cli calls ${JSON.stringify(act.cliCalls)}; hand edits ${act.handEdits.count} ${JSON.stringify(act.handEdits.byKind)}`);
-    console.log(`expected non-zero exits: ${act.expectedFailures.length} ${JSON.stringify(countBy(act.expectedFailures.map((f) => f.args[0])))}; expected refusals: ${act.expectedRefusals.length} ${JSON.stringify(countBy(act.expectedRefusals.map((r) => r.kind)))}`);
+    console.log(`expected refusals: ${act.expectedRefusals.length} ${JSON.stringify(countBy(act.expectedRefusals.map((r) => r.kind)))}`);
     console.log(`!!! UNEXPECTED non-zero exits or accepted refusals: ${act.unexpected.length}${act.unexpected.length ? " (listed below, also in the log under activity.unexpected)" : ""}`);
     for (const u of act.unexpected) console.log(`  UNEXPECTED seq ${u.seq} day ${u.day} exit ${u.code}: ${u.args.join(" ")} :: ${u.detail}`);
     for (const c of act.check?.checks ?? []) {
@@ -139,5 +139,7 @@ if (import.meta.main) {
     printTwoMachine(act, log.timing);
     printInvariants(act);
   }
-  process.exit(log.summary.allZero && uncovered.length === 0 && (act?.check?.allMatch ?? true) ? 0 : 1);
+  const failures = gateFailures(log);
+  console.log(failures.length ? `gate: FAIL\n${failures.map((f) => `  ${f}`).join("\n")}` : "gate: PASS");
+  process.exit(exitCode(log));
 }

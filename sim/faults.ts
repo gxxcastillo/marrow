@@ -16,6 +16,8 @@ export async function verifyDoctor(ctx: ScenarioCtx, machine: MachineName, basel
 
 export const statusLine = (step: Step, project: string): string => step.stdout.split("\n").find((l) => l.includes(project)) ?? "(no line)";
 
+const DENIED = /thread: cannot write .*EACCES/;
+
 export async function runReadonly(ctx: ScenarioCtx): Promise<ScenarioResult> {
   const { project } = ctx;
   const m: MachineName = "A";
@@ -28,8 +30,8 @@ export async function runReadonly(ctx: ScenarioCtx): Promise<ScenarioResult> {
   const seen: Record<string, number> = {};
   try {
     ctx.to("observed");
-    seen.create = (await ctx.create(m, "readonly probe 2", "thread create, threads/ read-only")).step.code;
-    if (probe.id) seen.close = (await ctx.close(m, probe.id)).code;
+    seen.create = (await ctx.create(m, "readonly probe 2", "thread create, threads/ read-only", DENIED)).step.code;
+    if (probe.id) seen.close = (await ctx.close(m, probe.id, DENIED)).code;
     seen.list = (await ctx.run("thread list, threads/ read-only", m, ["thread", "list", "--all", "--project", project])).code;
     seen.doctor = (await ctx.run("doctor, threads/ read-only", m, ["doctor"])).code;
     seen.sync = (await ctx.sync("sync, threads/ read-only", m)).code;
@@ -63,9 +65,9 @@ export async function runDuplicateNote(ctx: ScenarioCtx): Promise<ScenarioResult
   const base = await ctx.baseline(m);
   ctx.to("observed");
   await ctx.fx.write(file, `${original.replace(/\n*$/, "\n")}\n## A pasted section\n\nSome notes copied from another repo.\n\n${block}\n`);
-  let seen: Step;
+  let seen = "";
   try {
-    seen = (await ctx.run("doctor, duplicate note", m, ["doctor"])).step;
+    seen = (await ctx.run("doctor, duplicate note", m, ["doctor"])).stdout;
     await ctx.run("refresh, duplicate note", m, ["refresh"]);
     await ctx.run("status, duplicate note", m, ["status"]);
   } finally {
@@ -74,8 +76,9 @@ export async function runDuplicateNote(ctx: ScenarioCtx): Promise<ScenarioResult
   ctx.note("repair: the file restored to its content before the copy was added");
   const restored = (await ctx.fx.read(file)) === original;
   const doctorOk = await verifyDoctor(ctx, m, base.doctor);
-  const warned = seen.stdout.split("\n").filter((l) => l.includes("marrow .agents notes"));
-  ctx.result.healthy = doctorOk && restored;
+  const duplicate = new RegExp(`^WARN\\s+${project}: AGENTS\\.md has 2 marrow \\.agents notes`);
+  const warned = seen.split("\n").filter((l) => duplicate.test(l));
+  ctx.result.healthy = doctorOk && restored && warned.length > 0;
   Object.assign(ctx.result.checks, { duplicateWarnings: warned.map(ctx.env.norm ?? ((t) => t)), restoredExactly: restored });
   ctx.result.summary = `duplicate managed note in ${project} AGENTS.md on B: doctor warned ${warned.length} time(s); healthy after restoring: ${ctx.result.healthy}`;
   return ctx.result;
@@ -91,11 +94,12 @@ export async function runCorruptIndex(ctx: ScenarioCtx): Promise<ScenarioResult>
   const probe = await ctx.create(m, "index probe", "thread create before the fault");
   await ctx.fx.write(index, "this is not a git index\n");
   const seen: Record<string, number> = {};
-  seen.sync = (await ctx.sync("sync, corrupt index", m)).code;
+  seen.sync = (await ctx.sync("sync, corrupt index", m, /the conflict check failed.*index/)).code;
   seen.status = (await ctx.run("status, corrupt index", m, ["status"])).code;
-  seen.doctor = (await ctx.run("doctor, corrupt index", m, ["doctor"])).code;
+  seen.doctor = (await ctx.run("doctor, corrupt index", m, ["doctor"], /could not check \.agents for conflicted files.*index/)).code;
   seen.list = (await ctx.run("thread list, corrupt index", m, ["thread", "list", "--all", "--project", project])).code;
-  seen.create = (await ctx.create(m, "index probe 2", "thread create, corrupt index")).step.code;
+  // With the index unreadable, `thread create` refuses through its ignore check.
+  seen.create = (await ctx.create(m, "index probe 2", "thread create, corrupt index", /thread: .* is not effective in /)).step.code;
   ctx.to("recovery");
   const fix = await ctx.git("rebuild the index from HEAD", m, ctx.fx.memory(project, m), ["read-tree", "HEAD"]);
   const gitStatus = await ctx.git("git status after the repair", m, ctx.fx.memory(project, m), ["status", "--short"]);

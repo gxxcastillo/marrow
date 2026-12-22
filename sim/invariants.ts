@@ -4,7 +4,7 @@
 import type { Env } from "./activity";
 import type { MachineName } from "./cli";
 import type { Fleet } from "./fleet";
-import { diffIds, judgeDoctor, listedIds, parseStatus, statusIssues } from "./judge";
+import { diffIds, judgeDoctor, listedIds, parseStatus, prefixWarns, statusIssues } from "./judge";
 import type { Model } from "./model";
 import { readySet } from "./ready";
 import type { Reconcile } from "./reconcile";
@@ -13,7 +13,8 @@ import type { Tracker } from "./tracker";
 
 export const INVARIANTS = ["doctor", "ready", "status", "sync-conflict", "vault-private"] as const;
 export type InvariantName = (typeof INVARIANTS)[number];
-export const KNOWN_BARE = "known bug: doctor fails the bare container's ignore check";
+// A break with a known cause is reported and does not fail the run.
+export const MANUAL_CONFLICT = "manual conflict: `sync` refused, both sides were kept; failures and lost lines are counted apart";
 
 export interface Break { invariant: InvariantName; day: number; machine?: MachineName; project?: string; detail: string; known?: string }
 export interface Skip { invariant: InvariantName; day: number; machine?: MachineName; project?: string; reason: string }
@@ -53,15 +54,21 @@ export async function dailyChecks(c: DayContext): Promise<DayRecord> {
   const obs = (o: Omit<Observation, "day">) => rec.observed.push({ day: c.day, ...o });
   const unhealthy = c.scenarios.filter((s) => s.day === c.day && s.healthy === false);
 
+  // Threads `m` has seen that the other machine changed, where the change has not reached `m`.
+  const staleThreads = (m: MachineName, p: string) => c.model.visible(p, m)
+    .filter((t) => t.changedOn === other(m) && (c.fleet.isBehind(m, p) || c.tracker.hasUnsyncedThreads(other(m), p)));
+
   for (const m of c.machines) {
-    // doctor: nothing but the two environment warnings; the bare container's failure is the known bug.
+    // doctor: nothing but the two environment warnings and one warning per shared id prefix.
     if (unhealthy.length > 0) skip({ invariant: "doctor", machine: m, reason: `fault day: ${unhealthy.map((s) => s.scenario).join(", ")} not repaired` });
     else {
       const r = await c.env.run(["doctor"], now, "invariant", m);
       rec.runs.doctor++;
-      const v = judgeDoctor(r, c.env.bare);
-      for (const l of v.unexpected) brk({ invariant: "doctor", machine: m, detail: l });
-      for (const l of v.knownBug) brk({ invariant: "doctor", machine: m, detail: l, known: KNOWN_BARE });
+      const owed = c.env.projects.flatMap((p) => prefixWarns(p, c.model.visible(p, m).map((t) => t.id)));
+      // A rename that has not reached `m` leaves an old id in that project's warning, as in `ready`.
+      const stale = new Set(c.env.projects.filter((p) => staleThreads(m, p).length > 0 && owed.some((l) => l.startsWith(`WARN  ${p}: `))));
+      for (const p of stale) skip({ invariant: "doctor", machine: m, project: p, reason: "exact ids in prefix warnings not compared: changes from the other machine have not reached this one" });
+      for (const l of judgeDoctor(r, owed, stale)) brk({ invariant: "doctor", machine: m, detail: l });
     }
     // status: no unavailable project, a summary the rows back, and a clean row where the sim knows it is clean.
     const s = await c.env.run(["status"], now, "invariant", m);
@@ -82,7 +89,7 @@ export async function dailyChecks(c: DayContext): Promise<DayRecord> {
     // reached this checkout, or a scenario left the checkout untrusted) the pair is skipped.
     for (const p of c.env.projects) {
       const seen = c.model.visible(p, m);
-      const stale = seen.filter((t) => t.changedOn === other(m) && (c.fleet.isBehind(m, p) || c.tracker.hasUnsyncedThreads(other(m), p)));
+      const stale = staleThreads(m, p);
       const why = c.tracker.causesOf(m, p).includes("scenario") ? "a scenario left this checkout untrusted until the next sync"
         : stale.length > 0 ? "threads this machine has seen were changed on the other machine and the change has not reached it"
         : undefined;
@@ -110,11 +117,11 @@ export async function dailyChecks(c: DayContext): Promise<DayRecord> {
     obs({ kind: "refused-sync", machine: r.machine, project: r.project, detail: `changes since the last sync: ${r.causes.join(", ") || "none seen"}` });
   }
   if (c.tracker.publishCalls > 0) brk({ invariant: "vault-private", detail: `${c.tracker.publishCalls} publish call(s) seen` });
-  // sync: a refused sync whose printed steps left conflicted files.
+  // sync: a refused sync whose printed steps left conflicted files. `sync` handled it as designed.
   const today = c.reconciles.filter((x) => x.day === c.day);
   rec.runs["sync-conflict"] = today.length;
   for (const r of today.filter((x) => x.conflicts.length > 0)) {
-    brk({ invariant: "sync-conflict", machine: r.machine, project: r.project, detail: `${r.conflicts.length} conflicted file(s) after the printed steps: ${clip(r.conflicts.map((x) => x.file))}` });
+    brk({ invariant: "sync-conflict", machine: r.machine, project: r.project, known: MANUAL_CONFLICT, detail: `${r.conflicts.length} conflicted file(s) after the printed steps: ${clip(r.conflicts.map((x) => x.file))}` });
   }
   rec.ms = Math.round(performance.now() - started);
   return rec;
