@@ -1,5 +1,6 @@
 // `marrow thread`: the verb table and handlers. Contract: spec/cli.md -> thread.
 
+import path from "node:path";
 import { invocation, type Context, type Group, type OptionDef, type Parsed } from "../cli-core";
 import { git } from "../git";
 import { byPriority, indexChildren, isReady, resolveRef } from "../thread-graph";
@@ -43,7 +44,8 @@ async function create({ values: v, positionals }: Parsed, ctx: Context): Promise
   if (input && "error" in input) return input.usage ? usageError("create", input.error) : (console.error(input.error), 1);
   const p = await openProject(v, ctx);
   if (typeof p === "number") return p;
-  const result = await createThread(storeEnv(p), { title: positionals[0], slug, priority, parent: str(v, "parent"), blockedBy: many(v, "blocked-by"), body: input?.body });
+  const readme = { toolRoot: ctx.toolRoot, project: path.basename(p.parentDir), branch: p.key };
+  const result = await createThread({ ...storeEnv(p), readme }, { title: positionals[0], slug, priority, parent: str(v, "parent"), blockedBy: many(v, "blocked-by"), body: input?.body });
   return done("create", result, result.ok ? `created ${p.key}#${result.id}` : "");
 }
 

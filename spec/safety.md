@@ -149,7 +149,10 @@ needs an adoption-style backup tarball.
   defended against.
 - **Thread writes can lose a concurrent editor save.** `marrow thread set` and `close`
   recheck the target's hash immediately before an atomic rename. A save by another
-  process between that recheck and the rename is overwritten. The writer lock
+  process between that recheck and the rename is overwritten. A project's first `create`
+  may also replace `.agents/README.md`. It replaces only an unedited persistence block, keeps
+  the file's mode, and leaves a file whose bytes changed since it read it; a save between that
+  recheck and the rename is overwritten the same way. The writer lock
   coordinates marrow processes on one machine only, readers are not locked, and no
   fsync or multi-record transaction is attempted. A write that fails after validation, such as
   on a hash mismatch at that final check, can leave the `.gitignore` ignore rule and

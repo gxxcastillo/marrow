@@ -97,6 +97,26 @@ async function renderPersistenceBlock(toolRoot: string, agentsPath: string, proj
   return `${block.trimEnd()}\n- Find the next ready thread with \`marrow thread list --ready\`.\n`;
 }
 
+// `existing` with its recognized persistence block replaced and the ledger entry updated, or null
+// when it holds no recognized block.
+function replacedReadme(existing: string, rawBlock: string, blockVersion: string): string | null {
+  const match = persistenceSection(existing);
+  if (!match) return null;
+  const replaced = replacePersistenceSection(existing, match, normalized(rawBlock));
+  return upsertLedgerEntry(replaced, "persistence-block", blockVersion);
+}
+
+// The README change a first thread makes. The section runs to the next heading, so lines added under
+// the block are part of it: only an exact copy of the current block without the hint is replaced.
+// It never seeds or appends a block: null leaves the file alone.
+export async function firstThreadReadme(toolRoot: string, agentsPath: string, existing: string, project: string, branch: string): Promise<string | null> {
+  const match = persistenceSection(existing);
+  const unedited = await renderPersistenceBlock(toolRoot, agentsPath, project, branch, false);
+  if (!match || normalized(match[0]) !== normalized(unedited)) return null;
+  const rawBlock = await renderPersistenceBlock(toolRoot, agentsPath, project, branch, true);
+  return replacedReadme(existing, rawBlock, await templateVersion(toolRoot, "persistence-block.md"));
+}
+
 export async function writeReadme(toolRoot: string, agentsPath: string, project: string, branch: string): Promise<void> {
   const substitutions = { project, branch };
   const rawBlock = await renderPersistenceBlock(toolRoot, agentsPath, project, branch);
@@ -104,10 +124,9 @@ export async function writeReadme(toolRoot: string, agentsPath: string, project:
   const blockVersion = await templateVersion(toolRoot, "persistence-block.md");
 
   const existing = existsSync(readmePath) ? await readFile(readmePath, "utf8") : "";
-  const match = persistenceSection(existing);
-  if (match) {
-    const replaced = replacePersistenceSection(existing, match, normalized(rawBlock));
-    await writeFile(readmePath, upsertLedgerEntry(replaced, "persistence-block", blockVersion));
+  const replaced = replacedReadme(existing, rawBlock, blockVersion);
+  if (replaced !== null) {
+    await writeFile(readmePath, replaced);
     return;
   }
 

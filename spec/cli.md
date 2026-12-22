@@ -653,7 +653,10 @@ touches `.agents/current-state.md` (creation or staleness — that stays `sync`'
 
 The managed README block includes `marrow thread list --ready` when `threads/`
 contains a Markdown file named for a thread record. An empty directory does not
-add the hint. The status check and writer use the same rendered block.
+add the hint. The status check and writer use the same rendered block. The first
+`marrow thread create` adds the hint itself to an unedited block (`thread` → Write protocol,
+step 6); `refresh` covers the other ways the block falls behind, including an edited block and
+a failed update there.
 
 **Targets.** Resolved exactly like [`sync`](#sync): the named local project directory
 basenames (or exact branch names), or every attached project worktree if none are named.
@@ -1030,7 +1033,8 @@ ambiguous. Reads take no lock.
 (default `2`), and `created_at` set to the current local time with its UTC offset. `<title>` is one line of at
 most 200 characters. `--parent` and `--blocked-by` set the matching fields;
 `--blocked-by` repeats. The body is a single `Context` heading, plus the `--body` text when given. It prints
-`created <project>#<id>` to stdout. The id is built as `../CONVENTION.md` → Threads
+`created <project>#<id>` to stdout. A project's first thread also updates the persistence block
+in `.agents/README.md`, uncommitted like the record (Write protocol, step 6). The id is built as `../CONVENTION.md` → Threads
 describes. `--slug <words>` sets the id's phrase instead of taking it from the title; a
 value that is not one to four lowercase words joined by hyphens, at most 32 characters, is
 a usage error (`2`), as is a title with no usable words when `--slug` is absent. A new record that would create a cycle, an unknown or
@@ -1198,7 +1202,26 @@ to replace a body; edit an existing body in an editor.
    published: stdout still prints `created <project>#<id>`, stderr prints
    `thread: published <project>#<id>; could not remove <temp>: <error>`, and the exit
    code is `0`. Do not retry `create`. The leftover temp is ignored by git, excluded
-   by readers, and never modified later. Release the lock.
+   by readers, and never modified later.
+   - A project's first thread also updates the README block. `create` found no record in the
+     graph it loaded in step 2, so after publishing, and before releasing the lock, it re-renders
+     the recognized persistence block in `.agents/README.md` in its thread form (`refresh`) and
+     updates the block's ledger entry. It does so only when the recognized section is the
+     current block without the thread hint, ignoring trailing blank lines. The section
+     runs to the next heading or the end of the file, so lines added under the block are
+     part of it. An edited block, or one from an older template, is left byte-equal with
+     no warning; `doctor` reports it and `refresh` replaces it. It never seeds or appends
+     a block: a missing README, or one with no recognized block, is left alone. The new
+     README is written to `threads/.tmp-README-<pid>-<nonce>`, given the old file's mode,
+     and renamed over the old one, or over its target when the README is a symlink. The
+     README is read again just before the rename; changed bytes count as a failure. If
+     that fails, the old README stays, the thread stays, the exit code is `0`, and stderr
+     prints one line:
+     `thread: WARN could not update the working-memory block in <path>: <error>; run \`marrow
+     refresh <branch>\``. A temp file that cannot be removed is named in that line. Later
+     `create`s do not retry.
+
+   Release the lock.
 
 A refusal in steps 1 to 3 changes nothing: not `.gitignore`, not a record, and not the
 existence of `threads/`. Only the lock file, which is outside the tracked tree, comes and goes. A failure after step 4 can still leave the ignore rule and the
@@ -1210,7 +1233,8 @@ earlier one was rewritten gives the warning described above, and the earlier rew
 stands. A temp file that cannot be removed after a refusal, or after `rename` published
 its new name, is reported the same way and left in place; the lock is released regardless.
 
-Each of `create`, `set`, and `close` changes exactly one record. `rename` changes the
+Each of `create`, `set`, and `close` changes exactly one record; the first `create` also rewrites
+the README block (step 6). `rename` changes the
 renamed record and then each record that references it, one file at a time under the same lock;
 `tidy` changes each record with a stale reference. Readers never take the lock. A reader sees each
 record as absent or complete, and a scan of several files is not a snapshot. The

@@ -8,6 +8,7 @@ import { candidateIds } from "./thread-id";
 import { errCode, errText } from "./thread-errors";
 import { acquireLock } from "./thread-lock";
 import { prepareWrites } from "./thread-prepare";
+import { updateFirstThreadReadme, type ReadmeTarget } from "./thread-readme";
 import { CANONICAL_FRAMING, serializeThread, type ThreadRecord } from "./thread-record";
 import { resolveNamed } from "./thread-resolve";
 import { discardTemp, tempPath, writeText, type FsHooks } from "./thread-temp";
@@ -31,7 +32,8 @@ export interface WriteHooks extends FsHooks {
   afterRecheck?: () => Promise<void>; // hash rechecked, rename not yet done: the documented race window
 }
 // `names` are the project names a `<project>#<ref>` ref may start with.
-export interface StoreEnv { agentsPath: string; names?: string[]; hooks?: WriteHooks }
+// With `readme`, the first thread also updates the README persistence block.
+export interface StoreEnv { agentsPath: string; names?: string[]; readme?: ReadmeTarget; hooks?: WriteHooks }
 
 // What an operation sees under the writer lock: the validated graph, ref resolution against
 // it, and the one preparation step that must precede every reserved temp file.
@@ -134,7 +136,10 @@ export function createThread(env: StoreEnv, input: CreateInput): Promise<WriteRe
       }
       await env.hooks?.afterLink?.();
       const leftover = await discardTemp(env.hooks, tmp);
-      return { ok: true, id, warnings: leftover === null ? [] : [`thread: published ${id}; ${leftover}`] };
+      const warnings = leftover === null ? [] : [`thread: published ${id}; ${leftover}`];
+      // Still under the writer lock: `records` was empty when this writer loaded it.
+      if (records.size === 0 && env.readme) warnings.push(...(await updateFirstThreadReadme(env.agentsPath, env.readme, env.hooks)));
+      return { ok: true, id, warnings };
     }
     return failed(1, "thread: no unused id for today: every id with this phrase exists, or the title has no usable words");
   });
