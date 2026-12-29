@@ -502,6 +502,9 @@ describe("doctor", () => {
       await Bun.write(tarballPath, "fake");
       await utimes(tarballPath, old, old);
     }
+    const strayPath = path.join(backupsDir, ".DS_Store");
+    await Bun.write(strayPath, "fake");
+    await utimes(strayPath, old, old);
     // A recent one must not count toward the aggregate.
     await Bun.write(path.join(backupsDir, "fresh-project-today.tar.gz"), "fake");
 
@@ -510,6 +513,8 @@ describe("doctor", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("2 backups older than 30 days");
     expect(warnings[0]).toContain(backupsDir);
+    expect(warnings[0]).toContain("delete: another-project-2020-01-02.tar.gz, old-project-2020-01-01.tar.gz");
+    expect(warnings[0]).not.toContain("fresh-project-today.tar.gz");
   });
 
   test("reports unattached vault branches as OK, not as a warning", async () => {

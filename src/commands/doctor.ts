@@ -138,14 +138,20 @@ export async function doctorCommand(marrowHome: string, toolRoot: string, opts: 
   const backupsDir = path.join(marrowHome, "backups");
   if (existsSync(backupsDir)) {
     const now = Date.now();
-    let stale = 0;
-    for (const entry of await readdir(backupsDir)) {
+    const stale: string[] = [];
+    // Tarballs only: the warning says to delete what it names, and Finder leaves .DS_Store here.
+    for (const entry of (await readdir(backupsDir)).filter((name) => name.endsWith(".tar.gz")).sort()) {
       const ageDays = (now - (await stat(path.join(backupsDir, entry))).mtimeMs) / (1000 * 60 * 60 * 24);
-      if (ageDays > STALE_BACKUP_DAYS) stale++;
+      if (ageDays > STALE_BACKUP_DAYS) stale.push(entry);
     }
     // One aggregate line, not one per tarball: backups are never auto-deleted,
     // so a per-tarball warning would be a permanent, ever-growing noise source.
-    if (stale > 0) warn(`${countLabel(stale, "backup")} older than ${STALE_BACKUP_DAYS} days under ${backupsDir}`);
+    if (stale.length > 0) {
+      warn(
+        `${countLabel(stale.length, "backup")} older than ${STALE_BACKUP_DAYS} days under ${backupsDir}; ` +
+          `once each project's memory looks right, delete: ${stale.join(", ")}`,
+      );
+    }
   }
 
   // Explicit `PATH` (rather than bare `Bun.which("marrow")`), matching

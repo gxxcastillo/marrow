@@ -73,9 +73,10 @@ been moved into the new worktree.
 **Backups are never auto-deleted.** They accumulate under `<MARROW_HOME>/backups/` — a
 plain directory outside any git working tree, so there's no `.gitignore` entry needed to
 keep them out of a repo — until a human removes them. `doctor` warns — never fails — when
-any tarball is older than 30 days, aggregated to one line naming the count (a line per
-tarball would be a permanent, ever-growing noise source, precisely because backups are
-never auto-deleted), as a nudge, not a cleanup mechanism.
+any tarball is older than 30 days, as a nudge, not a cleanup mechanism. The warning is one
+line naming the count and the files, and says to delete them once each project's memory
+looks right. A line per tarball would be a permanent, ever-growing noise source, precisely
+because backups are never auto-deleted.
 
 ## Rollback on partial failure
 
