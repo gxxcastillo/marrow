@@ -250,11 +250,11 @@ describe("install -> update -> uninstall lifecycle", () => {
     // system dirs. A marrow installed on the host (for example /usr/local/bin/marrow) is not on it.
     const tools = path.join(root, "tools");
     await mkdir(tools);
-    for (const name of ["bun", "git"]) {
-      const found = Bun.which(name);
-      if (!found) throw new Error(`${name} not found on the host PATH`);
-      await symlink(found, path.join(tools, name));
-    }
+    // The running bun itself: `Bun.which` can return a version-manager shim, which fails under the fixture HOME.
+    const git = Bun.which("git");
+    if (!git) throw new Error("git not found on the host PATH");
+    await symlink(process.execPath, path.join(tools, "bun"));
+    await symlink(git, path.join(tools, "git"));
     const controlled = { PATH: `${shimDir}:${tools}:/usr/bin:/bin` };
     const inShell = (script: string) => withFixtureEnv(fakeHome, controlled, () => run("bash", ["-c", script], elsewhere));
 
