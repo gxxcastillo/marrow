@@ -118,6 +118,21 @@ describe("refresh", () => {
     expect(outLines).toEqual(["refresh: 0 project(s) updated, 1 unchanged"]);
   });
 
+  test("repairs the README sync command to use the branch name across checkouts", async () => {
+    const project = await makeProjectRepo(fx, "local-folder", "ignored");
+    const readmePath = path.join(project, ".agents", "README.md");
+    const attached = await captureLogs(() => attachCommand(project, { id: "vault-branch" }, fx.marrowHome, fx.toolRoot));
+    expect(attached.code).toBe(0);
+    const current = await readFile(readmePath, "utf8");
+    expect(current).toContain("`marrow sync vault-branch -m");
+    await writeFile(readmePath, current.replace("marrow sync vault-branch", "marrow sync local-folder"));
+
+    const refreshed = await captureLogs(() => refreshCommand(["vault-branch"], {}, fx.marrowHome, fx.toolRoot));
+    expect(refreshed.code).toBe(0);
+    expect(refreshed.outLines).toContain("refresh: 1 project(s) updated, 0 unchanged");
+    expect(await readFile(readmePath, "utf8")).toBe(current);
+  });
+
   test("surfaces a broken .claude/settings.json even when it's the only thing wrong", async () => {
     const alpha = await makeProjectRepo(fx, "alpha", "ignored");
     await captureLogs(() => attachCommand(alpha, {}, fx.marrowHome, fx.toolRoot));

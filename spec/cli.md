@@ -721,6 +721,8 @@ touches `.agents/current-state.md` (creation or staleness — that stays `sync`'
 `attach`'s remediation) and never fetches, commits, or pushes any vault git state — unlike
 `attach`, a `refresh` that updates the note or the persistence block leaves the resulting
 `.agents/README.md` ledger edit uncommitted, for a later `marrow sync` to pick up.
+The README's sync command uses the vault branch name so it works across checkouts
+with different directory names.
 
 **Conflicted README.** `refresh` does not write a `.agents/README.md` that holds conflict
 markers (`sync` → Conflicted files, the marker sequence) or has an unmerged index entry.

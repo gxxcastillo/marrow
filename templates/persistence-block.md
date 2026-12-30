@@ -8,7 +8,7 @@ itself. Convention: `marrow convention`.
 
 - Updating this directory is part of finishing work, not a wrap-up chore: when work
   lands, a decision is made, or a plan changes status, update `current-state.md` in the
-  same step, then `marrow sync {{project}} -m "<one-line summary of what changed>"`.
+  same step, then `marrow sync {{branch}} -m "<one-line summary of what changed>"`.
 - Canonize decisions and rationale that future contributors must honor: move them out
   of here into the appropriate shared source. Collapse or discard task-local planning
   context when it is no longer useful.
