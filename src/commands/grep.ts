@@ -1,3 +1,4 @@
+import { detachedWorktrees, withBranch } from "../detached";
 import { commandOnPath, listProjectWorktrees, splitByMissing, vaultDir } from "../git";
 import { countLabel } from "../format";
 import { unattachedBranches } from "../vault";
@@ -19,9 +20,11 @@ function reportPartial(searched: number, unattached: string[]): void {
 export async function grepCommand(pattern: string, extraArgs: string[], marrowHome: string): Promise<number> {
   const vault = vaultDir(marrowHome);
   const worktrees = await listProjectWorktrees(vault);
-  const unattached = await unattachedBranches(vault, worktrees);
+  // The files are still there when no branch is checked out, so they are searched.
+  const detached = (await detachedWorktrees(vault)).filter((wt) => !wt.missing);
+  const unattached = await unattachedBranches(vault, [...worktrees, ...withBranch(detached)]);
 
-  if (worktrees.length === 0) {
+  if (worktrees.length + detached.length === 0) {
     console.log("No project worktrees.");
     reportPartial(0, unattached);
     return 0;
@@ -36,7 +39,7 @@ export async function grepCommand(pattern: string, extraArgs: string[], marrowHo
         `(run \`marrow detach <project>\` to clear the registration): ${missing.map((w) => w.branch).join(", ")}`,
     );
   }
-  if (present.length === 0) {
+  if (present.length + detached.length === 0) {
     console.log("No project worktrees.");
     reportPartial(0, unattached);
     return 0;
@@ -45,8 +48,8 @@ export async function grepCommand(pattern: string, extraArgs: string[], marrowHo
     console.error("rg is required for marrow grep");
     return 1;
   }
-  const paths = present.map((w) => w.path);
-  reportPartial(present.length, unattached);
+  const paths = [...present, ...detached].map((w) => w.path);
+  reportPartial(paths.length, unattached);
 
   const proc = Bun.spawn(["rg", "--hidden", "--no-ignore", "-g", "!.git", pattern, ...extraArgs, ...paths], {
     stdout: "inherit",

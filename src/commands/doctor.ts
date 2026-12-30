@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { detachedMessage, detachedWorktrees, withBranch } from "../detached";
 import { checkProjectWorktrees } from "../doctor-checks";
 import { MIN_GIT_MAJOR, MIN_GIT_MINOR, aheadBehind, git, gitTooOld, gitVersion, listProjectWorktrees, splitByMissing, vaultDir } from "../git";
 import { clearProgress, countLabel, showProgress } from "../format";
@@ -80,9 +81,13 @@ export async function doctorCommand(marrowHome: string, toolRoot: string, opts: 
     warn(`registered worktree missing at ${wt.path}; run \`marrow detach ${wt.branch}\` to clear the registration`);
   }
 
+  // No branch, so none of the per-project checks below can run on it.
+  const detached = await detachedWorktrees(vault);
+  for (const wt of detached) fail(`${wt.name}: ${detachedMessage(wt)}`);
+
   // Reported, never a WARN: attaching a subset is a deliberate choice, not
   // drift. It is surfaced because it silently bounds `grep` and `status`.
-  const unattached = await unattachedBranches(vault, worktrees);
+  const unattached = await unattachedBranches(vault, [...worktrees, ...withBranch(detached)]);
   if (unattached.length > 0) {
     ok(
       `${countLabel(unattached.length, "project branch", "project branches")} not attached on this machine (normal; ` +

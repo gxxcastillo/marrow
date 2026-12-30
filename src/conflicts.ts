@@ -90,6 +90,13 @@ export async function conflictedFiles(agentsPath: string): Promise<string[]> {
   return [...new Set([...unmerged.map(recordPath), ...marked, ...staged])].sort();
 }
 
+// The same for a directory that is not a worktree yet: Markdown that `git add -A` would commit
+// there. The vault supplies the repository-wide ignore rules; nothing is written to it.
+export async function conflictedPlainFiles(agentsPath: string, vault: string): Promise<string[]> {
+  const files = await listing(agentsPath, [`--git-dir=${vault}`, `--work-tree=${agentsPath}`, "ls-files", "-z", "--others", "--exclude-standard"]);
+  return files.filter((name) => MARKDOWN.test(name) && fileHasMarkers(path.join(agentsPath, name))).sort();
+}
+
 // Whether marrow must leave `README.md` alone: rewriting its managed parts can remove some of
 // its marker lines, and the rest then pass the check above. Follows a symlink, as the writers
 // do. A directory without `.git` is not a worktree yet, so it has no index to ask.

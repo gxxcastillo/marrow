@@ -5,7 +5,7 @@ import { ensureAgentMemoryDisabled } from "../agent-config";
 import { ensureClaudeRedirect } from "../claude-redirect";
 import { resolveIdentity } from "../identity";
 import { backupAgents } from "../backup";
-import { readmeConflicted } from "../conflicts";
+import { conflictedFiles, conflictedPlainFiles, readmeConflicted } from "../conflicts";
 import { git, hasOrigin, listProjectWorktrees, vaultDir } from "../git";
 import { ensureIgnored, gitignoreState, trackedMessage, type IgnoreState } from "../gitignore";
 import { treeStats } from "../layout";
@@ -78,8 +78,9 @@ async function pushBranch(t: Target, localNote = ""): Promise<"pushed" | "not-pu
 // vault write here — otherwise two machines attaching the same never-attached branch
 // each leave an independent uncommitted edit that collides once one has pushed.
 async function commitLedgerIfChanged(t: Target): Promise<void> {
-  // `git add` would mark the conflict resolved and commit the half-merged file.
-  if (await readmeConflicted(t.agentsPath)) return;
+  // `git add` would mark a README conflict resolved, and the commit takes whatever else is
+  // staged. The edit stays uncommitted for `sync`, which reports the conflict.
+  if ((await conflictedFiles(t.agentsPath)).length > 0) return;
   const status = await git(["status", "--porcelain", "--", "README.md"], t.agentsPath);
   if (status.stdout.trim().length === 0) return;
   await git(["add", "--", "README.md"], t.agentsPath);
@@ -146,7 +147,18 @@ function planAttach(i: AttachInspection): AttachPlan {
     : { kind: "reattach", target: t, ignoreState: i.ignoreState, localBranch: i.branchState === "local" };
 }
 
+// Before anything is written, as `sync` refuses: attach never commits a half-merged file.
+function refuseConflicts(t: Target, files: string[]): void {
+  if (files.length === 0) return;
+  throw new AttachAbort(
+    `${t.agentsPath} has unresolved conflicts, so nothing was changed. Conflicted files:\n` +
+      files.map((file) => `  ${file}\n`).join("") +
+      "Merge each file by hand and remove its conflict marker lines (indent them to keep a quoted example), then re-run attach.",
+  );
+}
+
 async function adopt(t: Target, state: IgnoreState, dryRun: boolean): Promise<number> {
+  refuseConflicts(t, await conflictedPlainFiles(t.agentsPath, t.vault));
   if (dryRun) {
     await ensureIgnored(t.projectDir, state, true);
     printTarget(`would attach ${t.name} to marrow`, t);
@@ -202,6 +214,7 @@ async function reattach(t: Target, state: IgnoreState, local: boolean, dryRun: b
 async function alreadyAttached(t: Target, dryRun: boolean): Promise<number> {
   printTarget(`${t.name} is already managed by marrow`, t);
   if (hasCurrentState(t.agentsPath)) return 0;
+  refuseConflicts(t, await conflictedFiles(t.agentsPath));
   console.log("");
   console.log("Working memory:");
   if (dryRun) { console.log("  .agents/current-state.md would be created"); return 0; }

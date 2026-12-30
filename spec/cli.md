@@ -303,6 +303,11 @@ run marrow detach <branch> to clear the registration`. For more than one, the li
 branches after a generic command: `2 projects missing their worktree directories; run
 marrow detach <project> to clear the registration: <branch>, <branch>`.
 
+A worktree with no branch checked out counts as a project and gets a row: `STATUS` prints
+`no branch checked out`, `LAST COMMIT` prints `-`, and `KEY` prints the branch being rebased, or
+`-`. The summary counts it and withholds `all clean` and `all synced`. A `No branch checked out:`
+section after the table gives the state and the commands to fix it, as `sync` does.
+
 **Exit codes.** `0` after dispatch, regardless of findings. The global no-vault guard
 exits `1`; malformed options exit `2` before `status` runs.
 
@@ -351,6 +356,13 @@ between this check and `git commit` is not covered.
 If a check cannot run (for example, a file cannot be read), the `ERROR` names the project,
 says the conflict check failed and nothing was committed, gives the cause, and prints the
 command to re-run once the cause is fixed. It also says when changes are left staged.
+
+**Ignored files in the way.** Git overwrites an ignored file when a merge brings in a tracked
+file at the same path, and `git stash` does not save it. Before `sync` fast-forwards a worktree
+that is behind, or prints manual steps for it, it looks for ignored files on disk at paths that
+`origin/<branch>` has and `HEAD` lacks. If there are any, the target gets one `ERROR` that names
+them and says to move them aside, and nothing is pulled or committed. The fast-forward also runs
+with `--no-overwrite-ignore`.
 
 `sync` fetches first. A clean worktree behind its upstream fast-forwards. A dirty or
 diverged worktree with remote changes is left untouched, and one error line prints exact
@@ -441,9 +453,16 @@ given is a warning. Either way the printed line names the path and
 `marrow detach <branch>` as the remediation. It is still included in the final push, since
 pushing only touches the branch ref, not the worktree directory.
 
+A worktree with no branch checked out (`architecture.md` → Design model), usually a stopped
+`git rebase`, gets one `ERROR` line: what state it is in, and the commands that finish or undo
+the rebase, or that switch back to the branch. It is reported when no targets are given and when
+a target names it, by directory name or by the branch being rebased. `sync` does not stage,
+commit, or push it. Other targets proceed.
+
 **Exit codes.** `0`: nothing failed. `1`: an unknown or ambiguous project name was given, an
 explicitly named target's worktree directory was missing, the fetch failed, a target had
-conflicted files or a conflict check that failed, a target needed manual reconciliation, a target's `git add`/`git commit`
+conflicted files or a conflict check that failed, a target had no branch checked out or an ignored file in
+the way of a pull, a target needed manual reconciliation, a target's `git add`/`git commit`
 failed, or the push failed. The push runs even when an earlier target caused the `1`.
 
 ## `attach`
@@ -633,6 +652,8 @@ a message on stderr and exit `1`, `--dry-run` included):
 3. The deterministic `<identity>` branch must not already exist.
 4. `<project-path>` must be a git repository, and `.agents` must not be **tracked** by it (see
    the state table below).
+5. No Markdown file that would be committed may hold conflict markers (`sync` → Conflicted
+   files). The message names the files. Files that an ignore rule excludes are not read.
 
 | Parent-repo state of `.agents`       | Precondition result | What happens                                                                                                                                                                                                                      |
 | ------------------------------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -672,12 +693,13 @@ parent-repo changes, and marrow prints that the user must commit them. The
 persistence-block append and required-file creation account for the normal small size
 increase; the count only decreases in an actual loss.
 
-**Conflicted README.** A live `attach` does not write a `.agents/README.md` that holds
-conflict markers or has an unmerged index entry (`refresh` → Conflicted README), and does not
-`git add` it to commit the note version. This applies to every path, adoption included, where
-the file's bytes are kept and committed with the rest and the persistence block is not added.
-`attach` prints a `WARNING` naming the file and the `refresh` command to run after resolving
-it. The exit code is unchanged.
+**Conflicted files.** Adoption refuses them (precondition 5), so `attach` never commits a
+half-merged file. On a project that is already attached, `attach` does not write a
+`.agents/README.md` that holds conflict markers or has an unmerged index entry (`refresh` →
+Conflicted README). It prints a `WARNING` naming the file and the `refresh` command to run after
+resolving it, and the exit code is unchanged. A conflicted file anywhere in the memory also
+leaves the note-version commit unmade, for `sync` to pick up, and stops `attach` from creating a
+missing `current-state.md` (exit `1`).
 
 **Exit codes.** `2` (from `marrow` dispatch): missing `<project-path>` argument. `1`: any
 precondition failure, backup failure, project-file write failure, worktree-creation
@@ -723,6 +745,11 @@ touches `.agents/current-state.md` (creation or staleness — that stays `sync`'
 `.agents/README.md` ledger edit uncommitted, for a later `marrow sync` to pick up.
 The README's sync command uses the vault branch name so it works across checkouts
 with different directory names.
+
+**Where the block ends.** The block ends after its `marrow status` bullet, and the thread hint
+or old closing fence that may follow it. Everything below that is the user's and is kept, with
+or without a heading. If that bullet was edited, the block ends with its first list. Edits
+inside the block are replaced.
 
 **Conflicted README.** `refresh` does not write a `.agents/README.md` that holds conflict
 markers (`sync` → Conflicted files, the marker sequence) or has an unmerged index entry.
@@ -865,6 +892,7 @@ project are summarized as one `OK` line rather than one per project. Output ends
 | `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` both resolve in `<MARROW_HOME>/vault.git`. Inspection only: no test commit is written, and the vault's refs are unchanged. An empty vault with a usable identity passes | FAIL — marrow cannot commit. Names the vault and failing role and gives the `git -C '<vault>' config user.name`/`user.email` commands |
 | Every locally registered worktree is named `.agents`                                                                                                                                                                          | FAIL                                                                                                                                                                    |
 | Every registered worktree's directory still exists on disk                                                                                                                                                                    | WARN per missing worktree, naming the path and `marrow detach <branch>` as the remediation |
+| Every registered worktree has a branch checked out | FAIL per worktree, giving the state (usually a stopped rebase) and the commands to fix it. The other per-project checks skip it |
 | Project branches in the vault with no worktree on this machine are listed by name                                                                                                                                            | Never fails — reported as an `OK` line. Attaching a subset is a deliberate choice, not drift; it is surfaced only because it bounds what `grep` and `status` can see    |
 | Every project worktree's parent repo ignores `.agents` (`git check-ignore -q -- .agents` in the parent dir). A parent with no work tree passes (not a git repository, or a bare container whose `.git` file points to a bare repository) — there is nothing it could commit `.agents/` into | FAIL                                                                                                                                                                    |
 | Every project worktree's parent `AGENTS.md`/`CLAUDE.md` carries the current marrow `.agents` note, recognized the same way `attach`'s parent instruction block check recognizes it                                              | WARN per project missing or carrying a stale note, with `marrow refresh <project-dir>` as the remediation. Home-directory paths in the command may print with `~`            |
@@ -1302,9 +1330,8 @@ to replace a body; edit an existing body in an editor.
      graph it loaded in step 2, so after publishing, and before releasing the lock, it re-renders
      the recognized persistence block in `.agents/README.md` in its thread form (`refresh`) and
      updates the block's ledger entry. It does so only when the recognized section is the
-     current block without the thread hint, ignoring trailing blank lines. The section
-     runs to the next heading or the end of the file, so lines added under the block are
-     part of it. An edited block, or one from an older template, is left byte-equal with
+     current block without the thread hint, ignoring trailing blank lines. Lines added under
+     the block are not part of it and are kept (`refresh`). An edited block, or one from an older template, is left byte-equal with
      no warning; `doctor` reports it and `refresh` replaces it. It never seeds or appends
      a block: a missing README, or one with no recognized block, is left alone. The new
      README is written to `threads/.tmp-README-<pid>-<nonce>`, given the old file's mode,

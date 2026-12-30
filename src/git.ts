@@ -84,22 +84,12 @@ export async function listProjectWorktrees(vaultPath: string): Promise<ProjectWo
   if (res.code !== 0) throw new Error(`git worktree list failed: ${res.stderr}`);
 
   // --porcelain emits one blank-line-separated block per worktree. A block
-  // without a branch line (detached HEAD) is not a project worktree.
+  // without a branch line (detached HEAD) is reported by `detached.ts` instead.
   return res.stdout.split("\n\n").flatMap((block) => {
     const wtPath = block.match(/^worktree (.+)$/m)?.[1];
     const branch = block.match(/^branch (?:refs\/heads\/)?(.+)$/m)?.[1];
     const missing = /^prunable /m.test(block);
     return wtPath && branch ? [{ path: wtPath, branch, missing }] : [];
-  });
-}
-
-// Vault worktrees with a detached HEAD. They name no branch, so any branch may belong to one.
-export async function detachedWorktrees(vaultPath: string): Promise<string[]> {
-  const res = await git(["worktree", "list", "--porcelain"], vaultPath);
-  if (res.code !== 0) throw new Error(`git worktree list failed: ${res.stderr}`);
-  return res.stdout.split("\n\n").flatMap((block) => {
-    const wtPath = block.match(/^worktree (.+)$/m)?.[1];
-    return wtPath && /^detached$/m.test(block) ? [wtPath] : [];
   });
 }
 

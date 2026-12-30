@@ -57,35 +57,46 @@ export async function templateVersion(toolRoot: string, name: string): Promise<s
 // section must not be treated as managed content. `LEGACY_PERSISTENCE_SECTION_RE` covers
 // both older headings (`## Persistence` and `## Working memory via marrow`) so an
 // already-attached project still carrying it is fully matched and replaced, not stranded,
-// on its next `refresh`. Stops at the next heading (or true end-of-string) rather than
-// devouring the rest of the file — an old-style README may have content of the user's own
-// after this section.
+// on its next `refresh`. These bound the search at the next heading (or true end-of-string);
+// `persistenceSection` then finds where the block itself ends.
 const CURRENT_PERSISTENCE_SECTION_RE = /^## Marrow\r?\n[\s\S]*?(?=\r?\n#{1,6}[ \t]|(?![\s\S]))/m;
 const LEGACY_PERSISTENCE_SECTION_RE = /^## (?:Persistence|Working memory via marrow)\r?\n[\s\S]*?(?=\r?\n#{1,6}[ \t]|(?![\s\S]))/m;
 const MARROW_PERSISTENCE_SENTENCE_RE = /^This directory is a git worktree of the private (?:`marrow` repo|marrow vault) \(branch: `[^`\r\n]+`\)\.\r?$/m;
 
-function persistenceSection(existing: string): RegExpExecArray | null {
-  const current = CURRENT_PERSISTENCE_SECTION_RE.exec(existing);
-  if (current && MARROW_PERSISTENCE_SENTENCE_RE.test(current[0])) return current;
-  const legacy = LEGACY_PERSISTENCE_SECTION_RE.exec(existing);
-  return legacy && MARROW_PERSISTENCE_SENTENCE_RE.test(legacy[0]) ? legacy : null;
+// Every version of the block ends with its `marrow status` bullet, then the thread hint or the
+// old closing fence where there is one. Text after that is the user's. `\s+` allows rewrapping.
+const PERSISTENCE_END_RE =
+  /^- `marrow status` shows (?:(?!^[-#])[\s\S])*?(?:`marrow\s+doctor`\s+checks\s+the\s+setup\.|marrow's\s+setup\s+and\s+safety\.)[ \t]*(?:\r?\n- Find the next ready thread with\s+`marrow\s+thread\s+list\s+--ready`\.[ \t]*)?(?:\r?\n<!-- \/marrow:persistence-block -->)?$/m;
+// With that bullet edited or gone, the block's first list is taken as its end.
+const FIRST_LIST_RE = /^- .*(?:\r?\n(?:- |[ \t]+\S).*)*/m;
+
+interface Section { index: number; text: string }
+
+function persistenceSection(existing: string): Section | null {
+  for (const re of [CURRENT_PERSISTENCE_SECTION_RE, LEGACY_PERSISTENCE_SECTION_RE]) {
+    const match = re.exec(existing);
+    if (!match || !MARROW_PERSISTENCE_SENTENCE_RE.test(match[0])) continue;
+    const end = PERSISTENCE_END_RE.exec(match[0]) ?? FIRST_LIST_RE.exec(match[0]);
+    return { index: match.index, text: end ? match[0].slice(0, end.index + end[0].length) : match[0] };
+  }
+  return null;
 }
 
 function normalized(content: string): string {
   return content.replaceAll("\r\n", "\n").trim();
 }
 
-function replacePersistenceSection(existing: string, match: RegExpExecArray, block: string): string {
+function replacePersistenceSection(existing: string, match: Section, block: string): string {
   const before = existing.slice(0, match.index).replace(/(?:\r?\n)+$/, "");
-  const after = existing.slice(match.index + match[0].length).replace(/^(?:\r?\n)+/, "");
-  return after.length > 0 ? `${before}\n\n${block}\n\n${after}\n` : `${before}\n\n${block}\n`;
+  const after = existing.slice(match.index + match.text.length).replace(/^(?:\r?\n)+/, "");
+  return after.length > 0 ? `${before}\n\n${block}\n\n${after}${after.endsWith("\n") ? "" : "\n"}` : `${before}\n\n${block}\n`;
 }
 
 export function withoutPersistenceSection(existing: string): string | null {
   const match = persistenceSection(existing);
   if (!match) return null;
   const before = existing.slice(0, match.index).replace(/(?:\r?\n)+$/, "");
-  const after = existing.slice(match.index + match[0].length).replace(/^(?:\r?\n)+/, "");
+  const after = existing.slice(match.index + match.text.length).replace(/^(?:\r?\n)+/, "");
   if (before && after) return `${before}\n\n${after}`;
   if (before) return `${before}\n`;
   return after;
@@ -107,13 +118,13 @@ function replacedReadme(existing: string, rawBlock: string, blockVersion: string
   return upsertLedgerEntry(replaced, "persistence-block", blockVersion);
 }
 
-// The README change a first thread makes. The section runs to the next heading, so lines added under
-// the block are part of it: only an exact copy of the current block without the hint is replaced.
+// The README change a first thread makes. Only an exact copy of the current block without the hint
+// is replaced. Lines added under the block are not part of it, and stay.
 // It never seeds or appends a block: null leaves the file alone.
 export async function firstThreadReadme(toolRoot: string, agentsPath: string, existing: string, project: string, branch: string): Promise<string | null> {
   const match = persistenceSection(existing);
   const unedited = await renderPersistenceBlock(toolRoot, agentsPath, project, branch, false);
-  if (!match || normalized(match[0]) !== normalized(unedited)) return null;
+  if (!match || normalized(match.text) !== normalized(unedited)) return null;
   const rawBlock = await renderPersistenceBlock(toolRoot, agentsPath, project, branch, true);
   return replacedReadme(existing, rawBlock, await templateVersion(toolRoot, "persistence-block.md"));
 }
@@ -178,7 +189,7 @@ export async function persistenceBlockStatus(
   if (!match) return { kind: "missing" };
   // Exact match against the extracted section, not a substring search over the whole
   // file — see the identical fix and rationale in `agentsBlockStatus`.
-  if (normalized(match[0]) === currentBlock) return { kind: "current" };
+  if (normalized(match.text) === currentBlock) return { kind: "current" };
   return { kind: "stale", currentVersion, installedVersion: readLedgerEntry(existing, "persistence-block") };
 }
 

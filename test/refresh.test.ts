@@ -8,7 +8,7 @@ import { syncCommand } from "../src/commands/sync";
 import { git, vaultDir } from "../src/git";
 import { agentsBlock, agentsBlockStatus } from "../src/project";
 import { deleteWorktreeDir, makeFixture, makeProjectRepo, setTestIdentity, type Fixture } from "./fixtures";
-import { captureLogs } from "./helpers";
+import { captureLogs, listFilesRecursive } from "./helpers";
 import { seedThread } from "./thread-seed";
 
 async function noteStatus(toolRoot: string, projectDir: string, project: string) {
@@ -418,6 +418,32 @@ describe("refresh", () => {
     expect(refreshed).toContain("It has its own complete git history");
   });
 
+  test("keeps lines added under the block, whether or not the block itself is due", async () => {
+    const project = await makeProjectRepo(fx, "alpha", "ignored");
+    const readme = path.join(project, ".agents", "README.md");
+    await captureLogs(() => attachCommand(project, {}, fx.marrowHome, fx.toolRoot));
+    const attached = await readFile(readme, "utf8");
+    const refresh = () => captureLogs(() => refreshCommand(["alpha"], {}, fx.marrowHome, fx.toolRoot));
+    const drift = (text: string) => text.replace("It has its own complete git history", "It has its own full git history");
+    const oldEnding = (text: string) => text.replace(/^- `marrow status` shows[\s\S]*safety\.$/m, "- `marrow status` shows unsynced changes; `marrow doctor` checks the setup.");
+    const editedEnding = (text: string) => text.replace(/^- `marrow status` shows[\s\S]*safety\.$/m, "- Ask Sam about status.");
+
+    for (const own of ["\nStaging DB is db2.\n", "- staging DB is db2\n", "\n- one\n- two\n\n### Mine\n\ntext\n"]) {
+      await writeFile(readme, attached + own);
+      expect((await refresh()).outLines).toContain("refresh: 0 project(s) updated, 1 unchanged");
+      expect(await readFile(readme, "utf8")).toBe(attached + own);
+      for (const change of [drift, oldEnding]) {
+        await writeFile(readme, change(attached) + own);
+        expect((await refresh()).outLines.join("\n")).toContain("working memory block updated");
+        expect(await readFile(readme, "utf8")).toBe(`${attached}\n${own.trimStart()}`);
+      }
+    }
+    // An edited last bullet: the block ends with its list, and prose after that stays.
+    await writeFile(readme, `${editedEnding(attached)}\nStaging DB is db2.\n`);
+    await refresh();
+    expect(await readFile(readme, "utf8")).toBe(`${attached}\nStaging DB is db2.\n`);
+  });
+
   test("refreshes the README hint when a project starts or stops using threads", async () => {
     const project = await makeProjectRepo(fx, "alpha", "ignored");
     const agents = path.join(project, ".agents");
@@ -505,8 +531,7 @@ describe("refresh", () => {
   });
 
   describe("a conflicted README", () => {
-    // The block sits at the end, so the first marker is inside the managed section and the
-    // other two are past the next heading: replacing the section would delete only the first.
+    // Follows the block, which sits at the end of the file.
     const CONFLICT = "<<<<<<< Updated upstream\nours\n\n## Notes\n=======\ntheirs\n>>>>>>> Stashed changes\n";
 
     async function attached(name: string) {
@@ -566,7 +591,7 @@ describe("refresh", () => {
 
     test("with only the block due counts as neither updated nor unchanged", async () => {
       const alpha = await attached("alpha");
-      const conflicted = (await readFile(alpha.readme, "utf8")) + CONFLICT;
+      const conflicted = (await readFile(alpha.readme, "utf8")).replace("not a wrap-up chore", "not an afterthought") + CONFLICT;
       await writeFile(alpha.readme, conflicted);
 
       const { code, outLines } = await captureLogs(() => refreshCommand([], {}, fx.marrowHome, fx.toolRoot));
@@ -600,17 +625,39 @@ describe("refresh", () => {
       expect(await ok(["ls-files", "--unmerged"], alpha.agents)).toContain("README.md");
     });
 
-    test("is adopted byte-equal by attach", async () => {
+    test("is refused by attach before anything changes", async () => {
       const projectDir = await makeProjectRepo(fx, "gamma", "ignored");
       const readme = path.join(projectDir, ".agents", "README.md");
       const content = `# gamma\n\n## Marrow\n\nThis directory is a git worktree of the private marrow vault (branch: \`gamma\`).\n${CONFLICT}`;
       await mkdir(path.dirname(readme), { recursive: true });
       await writeFile(readme, content);
 
-      const { code, errLines } = await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot));
-      expect(code).toBe(0);
-      expect(errLines.join("\n")).toContain("README.md has unresolved conflicts");
-      expect(await readFile(readme, "utf8")).toBe(content);
+      for (const dryRun of [true, false]) {
+        const { code, errLines } = await captureLogs(() => attachCommand(projectDir, { dryRun }, fx.marrowHome, fx.toolRoot));
+        expect(code).toBe(1);
+        expect(errLines.join("\n")).toContain("Conflicted files:\n  README.md\n");
+        expect(await readFile(readme, "utf8")).toBe(content);
+        expect(await listFilesRecursive(fx.marrowHome, ["vault.git"])).toEqual([]);
+        expect((await git(["branch", "--list", "gamma"], vaultDir(fx.marrowHome))).stdout).toBe("");
+      }
+    });
+
+    test("elsewhere in the memory stops attach's note-version commit", async () => {
+      const alpha = await attached("alpha");
+      await writeFile(path.join(alpha.agents, "note.md"), CONFLICT);
+      await ok(["add", "note.md"], alpha.agents);
+      await staleNote(alpha.projectDir);
+      await writeFile(alpha.readme, (await readFile(alpha.readme, "utf8")).replace(/agents-note: .*/, "agents-note: 1"));
+      const head = await ok(["rev-parse", "HEAD"], alpha.agents);
+      await captureLogs(() => attachCommand(alpha.projectDir, {}, fx.marrowHome, fx.toolRoot));
+      expect(await ok(["rev-parse", "HEAD"], alpha.agents)).toBe(head);
+    });
+
+    test("in an ignored file does not stop attach", async () => {
+      const projectDir = await makeProjectRepo(fx, "delta", "ignored");
+      await writeFile(path.join(projectDir, ".agents", ".gitignore"), "scratch.md\n");
+      await writeFile(path.join(projectDir, ".agents", "scratch.md"), CONFLICT);
+      expect((await captureLogs(() => attachCommand(projectDir, {}, fx.marrowHome, fx.toolRoot))).code).toBe(0);
     });
   });
 });

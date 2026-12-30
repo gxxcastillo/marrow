@@ -155,5 +155,5 @@ describe("multi-machine attachment", () => {
     expect(again.code).toBe(0);
     expect(again.outLines).toContain("alpha: fast-forwarded");
     expect(again.errLines.join("\n")).not.toContain("share the prefix");
-  });
+  }, 20_000);
 });

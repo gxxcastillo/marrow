@@ -50,6 +50,12 @@ either way. `status`, `sync`, `grep`, and `doctor` each surface it (`cli.md` per
 rather than crashing on a `cwd` that no longer exists, and name `marrow detach <project>`
 as the remediation — it clears the registration without touching the branch.
 
+**A worktree can also have no branch checked out.** A `git rebase` that stops on a conflict
+leaves its worktree on a detached `HEAD`. The registry then names no branch, so marrow cannot
+match it to a project. `sync`, `refresh`, and `detach` refuse it, `status` lists it, `doctor` fails
+it, and `grep` still searches its files. Where a rebase is in progress, git records the branch,
+and the message names it.
+
 **Project identity is independent of checkout path.** A GitHub project's default identity
 is its normalized repository name from the parent-repo `origin`; SSH and HTTPS forms
 resolve to the same repo name. Its vault branch is exactly that identity (`notes`,
@@ -113,6 +119,7 @@ marrow/
 │   ├── backup.ts            # verified adoption tarballs
 │   ├── claude-redirect.ts   # CLAUDE.md redirect stub for Claude Code auto-load
 │   ├── format.ts            # shared output formatting
+│   ├── detached.ts          # worktrees with no branch checked out
 │   ├── doctor-checks.ts     # doctor's per-project worktree health checks
 │   ├── git.ts               # git process wrapper; worktree and ref helpers
 │   ├── history-log.ts       # one branch's tip and per-commit changes for history

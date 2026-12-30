@@ -2,10 +2,11 @@ import path from "node:path";
 import { agentMemoryChangesPending, computeAgentMemoryChanges, ensureAgentMemoryDisabled, type AgentMemoryChanges } from "../agent-config";
 import { ensureClaudeRedirect, needsClaudeRedirect } from "../claude-redirect";
 import { readmeConflicted } from "../conflicts";
+import { detachedWorktrees } from "../detached";
 import { listProjectWorktrees, vaultDir } from "../git";
 import { persistenceBlockStatus, writeReadme, type PersistenceBlockStatus } from "../memory-files";
 import { agentsBlockStatus, duplicateNoteWarning, ensureAgentsBlock, updateLabel, type AgentsBlockStatus } from "../project";
-import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
+import { report, reportDetached, reportMissingWorktree, resolveTargets } from "../target-resolution";
 
 export interface RefreshOptions {
   dryRun?: boolean;
@@ -83,6 +84,7 @@ async function ensurePersistenceBlock(
 export async function refreshCommand(targets: string[], opts: RefreshOptions, marrowHome: string, toolRoot: string): Promise<number> {
   const vault = vaultDir(marrowHome);
   const all = await listProjectWorktrees(vault);
+  const detached = await detachedWorktrees(vault);
   const dryRun = opts.dryRun === true;
 
   let hadError = false;
@@ -91,9 +93,12 @@ export async function refreshCommand(targets: string[], opts: RefreshOptions, ma
   if (targets.length > 0) {
     // Every target this command can name is by definition already attached (it comes
     // from listProjectWorktrees), so there is no create/adopt path to gate here.
-    const resolution = resolveTargets(all, targets);
+    const resolution = resolveTargets(all, targets, detached);
     hadError = resolution.hadError;
     worktrees = resolution.worktrees;
+  } else if (detached.length > 0) {
+    hadError = true;
+    reportDetached(detached);
   }
 
   let updated = 0;

@@ -3,7 +3,7 @@
 
 import { conflictedFiles, conflictsAfterAdd, resolveUndoRecords } from "./conflicts";
 import { shellQuote } from "./format";
-import { aheadBehind, dirtyCount, git } from "./git";
+import { aheadBehind, dirtyCount, git, gitIsolated } from "./git";
 
 export interface SyncTarget {
   name: string;
@@ -48,11 +48,42 @@ function refusal(target: SyncTarget, files: string[], outcome: string, hint: str
   ].join("\n"));
 }
 
+const PATHS_PER_CALL = 500;
+
+// Ignored files on disk that a merge of origin/<branch> would replace. Git protects untracked
+// files from a merge but overwrites ignored ones, and `git stash -u` does not save them.
+async function overwrittenByPull(agentsPath: string, branch: string): Promise<string[]> {
+  const list = async (args: string[]): Promise<string[]> => {
+    const res = await gitIsolated(["--no-optional-locks", "--literal-pathspecs", ...args], agentsPath);
+    if (res.code !== 0) throw new Error(`git ${args[0]} failed: ${res.stderr}`);
+    return res.stdout.split("\0").filter(Boolean);
+  };
+  // Every path origin has and HEAD lacks, so branches with no common commit are covered too.
+  const incoming = await list(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", `refs/remotes/origin/${branch}`]);
+  const found: string[] = [];
+  for (let i = 0; i < incoming.length; i += PATHS_PER_CALL) {
+    const paths = incoming.slice(i, i + PATHS_PER_CALL);
+    found.push(...(await list(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...paths])));
+  }
+  return found.sort();
+}
+
+export async function refuseOverwrite({ agentsPath, branch, rerun }: SyncTarget): Promise<void> {
+  const files = await overwrittenByPull(agentsPath, branch);
+  if (files.length === 0) return;
+  throw new Error([
+    `origin/${branch} tracks files that are ignored here, and pulling would overwrite the local copies, so nothing was committed or pulled:`,
+    ...files.map((file) => `  ${file}`),
+    `In ${shellQuote(agentsPath)}, move each one aside, or delete it if you do not need it. Then re-run: ${rerun}`,
+  ].join("\n"));
+}
+
 // Markers committed here may be fixed on origin already. A step for the human, like the
 // reconciliation steps: marrow does not run it for a conflicted checkout.
 async function fastForwardHint({ agentsPath, branch }: SyncTarget): Promise<string[]> {
   const state = await aheadBehind(agentsPath, branch);
   if (!state?.behind || state.ahead > 0 || (await dirtyCount(agentsPath)) > 0) return [];
+  if ((await overwrittenByPull(agentsPath, branch)).length > 0) return [];
   return [
     `This checkout is clean and only behind origin/${branch}, so the fix may already be there. To take it:`,
     `  cd ${shellQuote(agentsPath)}`,

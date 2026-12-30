@@ -3,7 +3,8 @@
 
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { detachedWorktrees, listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "./git";
+import { detachedWorktrees } from "./detached";
+import { listProjectWorktrees, matchWorktrees, vaultDir, type ProjectWorktree } from "./git";
 import { unattachedBranches } from "./vault";
 
 export interface ThreadProject {
@@ -60,7 +61,7 @@ export async function resolveReadProject(marrowHome: string, projectArg: string 
   const all = await listProjectWorktrees(vault);
   if (matchWorktrees(all, projectArg).length > 0) return project;
   const detached = await detachedWorktrees(vault);
-  if (detached.length > 0) return `${project}; detached HEAD (no branch checked out) at: ${detached.join(", ")}`;
+  if (detached.length > 0) return `${project}; detached HEAD (no branch checked out) at: ${detached.map((wt) => wt.path).join(", ")}`;
   return (await unattachedBranches(vault, all)).includes(projectArg)
     ? `${command}: ${projectArg} is a vault branch not attached on this machine (attach with \`marrow attach <project-path>\`)`
     : project;

@@ -1,9 +1,10 @@
 import path from "node:path";
 import { currentStateOverages, parentFreshness, readCurrentState, type CurrentStateStamp } from "../current-state";
+import { detachedWorktrees } from "../detached";
 import { shellQuote } from "../format";
 import { aheadBehind, containedInOrigin, dirtyCount, git, hasOrigin, listProjectWorktrees, matchWorktrees, pushesToFetchUrl, vaultDir, type ProjectWorktree } from "../git";
-import { refuseConflicted, stageUnconflicted, type SyncHooks } from "../sync-conflicts";
-import { report, reportMissingWorktree, resolveTargets } from "../target-resolution";
+import { refuseConflicted, refuseOverwrite, stageUnconflicted, type SyncHooks } from "../sync-conflicts";
+import { report, reportDetached, reportMissingWorktree, resolveTargets } from "../target-resolution";
 import { threadIds } from "../thread-graph";
 import { sharedPrefixes } from "../thread-refs";
 
@@ -83,15 +84,20 @@ async function stampWarning(name: string, agentsPath: string, stamp: CurrentStat
 export async function syncCommand(targets: string[], opts: SyncOptions, marrowHome: string, hooks: SyncHooks = {}): Promise<number> {
   const vault = vaultDir(marrowHome);
   const all = await listProjectWorktrees(vault);
+  const detached = await detachedWorktrees(vault);
 
   let hadError = false;
   let worktrees = all;
 
   if (targets.length > 0) {
-    const resolution = resolveTargets(all, targets);
+    const resolution = resolveTargets(all, targets, detached);
     hadError = resolution.hadError;
     worktrees = resolution.worktrees;
-  } else if (opts.message) {
+  } else if (detached.length > 0) {
+    hadError = true;
+    reportDetached(detached);
+  }
+  if (targets.length === 0 && opts.message) {
     const dirtyFlags = await Promise.all(all.filter((wt) => !wt.missing).map((wt) => dirtyCount(wt.path)));
     const dirtyProjects = dirtyFlags.filter((count) => count > 0).length;
     if (dirtyProjects > 1) {
@@ -127,12 +133,14 @@ export async function syncCommand(targets: string[], opts: SyncOptions, marrowHo
       await refuseConflicted(target);
       const syncState = await aheadBehind(wt.path, wt.branch);
       if (syncState?.behind) {
+        // Before the manual steps too: they would overwrite the same files.
+        await refuseOverwrite(target);
         const dirtyBeforePull = await dirtyCount(wt.path);
         if (dirtyBeforePull > 0 || syncState.ahead > 0) {
           throw new Error(reconciliationMessage(name, wt.path, wt.branch, dirtyBeforePull > 0, syncState.ahead > 0, rerunCommand(all, wt)));
         }
         const sharedBefore = new Set((await sharedThreadPrefixes(wt.path)).map((s) => s.prefix));
-        const fastForward = await git(["merge", "--ff-only", `origin/${wt.branch}`], wt.path);
+        const fastForward = await git(["merge", "--ff-only", "--no-overwrite-ignore", `origin/${wt.branch}`], wt.path);
         if (fastForward.code !== 0) throw new Error(`fast-forward failed: ${fastForward.stderr}`);
         report(`${name}: fast-forwarded`);
         for (const shared of await sharedThreadPrefixes(wt.path)) {

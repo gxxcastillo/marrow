@@ -1,3 +1,4 @@
+import { detachedMessage, matchDetached, type DetachedWorktree } from "./detached";
 import { matchWorktrees, type ProjectWorktree } from "./git";
 
 export function report(line: string, isError = false): void {
@@ -10,14 +11,17 @@ export function report(line: string, isError = false): void {
 // version of `sync` reported an ambiguous target as "unknown" yet still synced every one
 // of its matches. Shared by `sync` and `refresh`, the two commands that take positional
 // project-name targets against the worktree registry.
-export function resolveTargets(all: ProjectWorktree[], targets: string[]): { worktrees: ProjectWorktree[]; hadError: boolean } {
+// `detached` holds checkouts with no branch: naming one gets its state, not "unknown project".
+export function resolveTargets(all: ProjectWorktree[], targets: string[], detached: DetachedWorktree[]): { worktrees: ProjectWorktree[]; hadError: boolean } {
   let hadError = false;
   const resolved = new Map<string, ProjectWorktree>(); // keyed by path: dedupes when two targets name the same worktree
   for (const target of targets) {
     const found = matchWorktrees(all, target);
     if (found.length === 0) {
       hadError = true;
-      report(`unknown project: ${target}`, true);
+      const stopped = matchDetached(detached, target);
+      if (stopped.length === 0) report(`unknown project: ${target}`, true);
+      reportDetached(stopped);
     } else if (found.length > 1) {
       hadError = true;
       report(`ambiguous name ${target} matches: ${found.map((w) => w.path).join(", ")}`, true);
@@ -26,6 +30,12 @@ export function resolveTargets(all: ProjectWorktree[], targets: string[]): { wor
     }
   }
   return { worktrees: [...resolved.values()], hadError };
+}
+
+// Always an error: the project was asked for, by name or as part of "every project", and nothing
+// was done for it.
+export function reportDetached(detached: DetachedWorktree[]): void {
+  for (const wt of detached) report(`${wt.name}: ERROR ${detachedMessage(wt)}`, true);
 }
 
 // Reports a registered-but-missing worktree directory. Naming it explicitly is an error;

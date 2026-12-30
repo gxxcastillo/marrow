@@ -47,6 +47,9 @@ describe("memory files", () => {
     expect(withoutPersistenceSection(current.replace("## Working memory via marrow", "## Marrow"))).toBe("# Notes\n\n## Work\nkeep\n");
     const legacy = "# Notes\n\n## Persistence\n\nThis directory is a git worktree of the private `marrow` repo (branch: `notes`).\nold block\n\n## Work\nkeep\n";
     expect(withoutPersistenceSection(legacy)).toBe("# Notes\n\n## Work\nkeep\n");
+    const block = "# Notes\n\n## Marrow\n\nThis directory is a git worktree of the private marrow vault (branch: `notes`).\n\n- `marrow status` shows memory needing attention; `marrow doctor` verifies\n  marrow's setup and safety.\n";
+    expect(withoutPersistenceSection(`${block}\nMine.\n`)).toBe("# Notes\n\nMine.\n");
+    expect(withoutPersistenceSection(`${block}- mine\n`.replaceAll("\n", "\r\n"))).toBe("# Notes\n\n- mine\r\n");
     const userAuthored = "# Notes\n\n## Persistence\n\nKeep these notes after leaving this tool.\n\n## Work\nkeep\n";
     expect(withoutPersistenceSection(userAuthored)).toBeNull();
     expect(withoutPersistenceSection("# Notes\n")).toBeNull();

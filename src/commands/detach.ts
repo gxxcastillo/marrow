@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { detachedMessage, detachedWorktrees, matchDetached } from "../detached";
 import { countLabel } from "../format";
 import { aheadBehind, dirtyCount, git, gitRaw, ignoredUntrackedPaths, listProjectWorktrees, matchWorktrees, vaultDir } from "../git";
 import { withoutPersistenceSection } from "../memory-files";
@@ -155,7 +156,9 @@ export async function detachCommand(target: string, opts: DetachOptions, marrowH
   const found = matchWorktrees(worktrees, target);
 
   if (found.length === 0) {
-    console.error(`marrow detach: unknown project: ${target}`);
+    const stopped = matchDetached(await detachedWorktrees(vault), target);
+    if (stopped.length === 0) console.error(`marrow detach: unknown project: ${target}`);
+    for (const wt of stopped) console.error(`marrow detach: ${detachedMessage(wt)}`);
     return 1;
   }
   if (found.length > 1) {

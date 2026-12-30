@@ -1,4 +1,5 @@
 import path from "node:path";
+import { detachedMessage, detachedWorktrees, withBranch } from "../detached";
 import { listProjectWorktrees, vaultDir } from "../git";
 import { clearProgress, countLabel, displayPath, shorten, showProgress } from "../format";
 import { unattachedBranches } from "../vault";
@@ -51,15 +52,16 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   const progressShown = showProgress(PROGRESS_LINE);
   const vault = vaultDir(marrowHome);
   const worktrees = await listProjectWorktrees(vault);
+  const detached = await detachedWorktrees(vault);
   // The table covers attached worktrees only. Naming what it leaves out keeps
   // a partially attached machine from reading as an empty or complete vault.
-  const unattached = await unattachedBranches(vault, worktrees);
+  const unattached = await unattachedBranches(vault, [...worktrees, ...withBranch(detached)]);
   const unattachedNote = unattached.length === 0
     ? ""
     : `${countLabel(unattached.length, "project branch", "project branches")} not attached on this machine ` +
       "(normal — each machine can attach a different subset)";
 
-  if (worktrees.length === 0) {
+  if (worktrees.length === 0 && detached.length === 0) {
     clearProgress(progressShown, PROGRESS_LINE);
     console.log("No projects attached on this machine. Run `marrow attach <project-path>` to get started.");
     if (unattachedNote) printBranchList(`The vault has ${unattachedNote}`, unattached);
@@ -91,14 +93,18 @@ export async function statusCommand(marrowHome: string): Promise<number> {
       rows.push([displayPath(path.dirname(wt.path)), wt.branch, `unavailable (${shorten(reason, REASON_WIDTH)})`, "-"]);
     }
   }
+  for (const wt of detached) {
+    rows.push([displayPath(path.dirname(wt.path)), wt.branch ?? "-", "no branch checked out", "-"]);
+  }
 
   clearProgress(progressShown, PROGRESS_LINE);
-  // An unavailable project has no measured changes or sync state, so the
-  // whole-report "all clean" and "all synced" claims are withheld. A conflicted or
+  // An unavailable project has no measured changes or sync state, and one with no
+  // branch checked out is skipped, so the whole-report "all clean" and "all synced" claims are withheld. A conflicted or
   // unchecked project withholds "all clean" too.
   const changeSummary = [
     missingBranches.length > 0 ? `${missingBranches.length} missing` : "",
     unavailable.length > 0 ? `${unavailable.length} unavailable (blockers not counted)` : "",
+    detached.length > 0 ? `${detached.length} with no branch checked out` : "",
     totals.conflicted > 0 ? `${totals.conflicted} with conflicted files` : "",
     totals.unchecked > 0 ? `${totals.unchecked} with conflict check failed` : "",
     totals.dirty > 0 ? `${totals.dirty} with uncommitted changes` : "",
@@ -109,7 +115,7 @@ export async function statusCommand(marrowHome: string): Promise<number> {
     totals.ahead > 0 ? `${countLabel(totals.ahead, "commit")} to push` : "",
     totals.behind > 0 ? `${countLabel(totals.behind, "commit")} to pull` : "",
   ].filter(Boolean);
-  const syncText = sync.join(", ") || (unavailable.length > 0 ? "" : "all synced");
+  const syncText = sync.join(", ") || (unavailable.length + detached.length > 0 ? "" : "all synced");
   const memory = [
     totals.stale > 0 ? countLabel(totals.stale, "stale project") : "",
     totals.unstamped > 0 ? `${totals.unstamped} with freshness unknown` : "",
@@ -120,7 +126,7 @@ export async function statusCommand(marrowHome: string): Promise<number> {
     blockers.length > 0 ? `${blockers.length} blocked on you` : "",
   ].filter(Boolean);
   const summaryParts = [changes, syncText, ...memory].filter(Boolean);
-  console.log(`${countLabel(worktrees.length, "project")}: ${summaryParts.join(", ")}`);
+  console.log(`${countLabel(worktrees.length + detached.length, "project")}: ${summaryParts.join(", ")}`);
   console.log("");
   printRows(rows);
   const parentLines = parentStatusLines(parents);
@@ -137,6 +143,11 @@ export async function statusCommand(marrowHome: string): Promise<number> {
   if (unattachedNote) {
     console.log("");
     printBranchList(unattachedNote, unattached);
+  }
+  if (detached.length > 0) {
+    console.log("");
+    console.log("No branch checked out:");
+    for (const wt of detached) console.log(`  ${wt.name}: ${detachedMessage(wt)}`);
   }
   if (missingBranches.length > 0) {
     console.log("");

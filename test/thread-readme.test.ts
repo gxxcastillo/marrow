@@ -68,13 +68,12 @@ describe("the first thread and the README block", () => {
     expect(existsSync(readmePath)).toBe(false);
   });
 
-  test("lines added under the block survive byte-equal, with no warning", async () => {
-    const own = `${await readme()}\n- staging DB is db2\n`;
-    await writeFile(readmePath, own);
+  test("lines added under the block survive beside the added hint, with no warning", async () => {
+    await writeFile(readmePath, `${await readme()}\n- staging DB is db2\n`);
     const r = await create("First piece of work");
     expect(r.code).toBe(0);
     expect(r.errLines).toEqual([]);
-    expect(await readme()).toBe(own);
+    expect(await readme()).toEndWith(`${HINT}\`.\n\n- staging DB is db2\n`);
   });
 
   test("an edited or older block is left byte-equal for refresh", async () => {
