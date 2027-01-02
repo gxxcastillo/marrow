@@ -103,7 +103,8 @@ async function buildIn(fx: Fixture, seed: number): Promise<World> {
     await mkdir(homeDir, { recursive: true });
     await mkdir(binDir, { recursive: true });
     await mkdir(path.join(root, "tmp"), { recursive: true });
-    for (const tool of ["git", "tar"]) await wrapper(binDir, tool);
+    // GNU tar runs gzip as a separate program, found on PATH; macOS tar compresses in-process.
+    for (const tool of ["git", "tar", "gzip"]) await wrapper(binDir, tool);
 
     const machineB = { name: "B" as const, home: path.join(root, "machine-b", "marrow-home"), projectsRoot: path.join(root, "machine-b", "dev") };
     await mkdir(machineB.projectsRoot, { recursive: true });
